@@ -665,12 +665,11 @@ class MainActivity : AppCompatActivity() {
                             val mSel = curMode == mId
                             val mCard = LinearLayout(this@MainActivity).apply {
                                 orientation = LinearLayout.VERTICAL
-                                background = FluxPrefs.roundedBg(
+                                background = FluxPrefs.softRoundedBg(
                                     this@MainActivity,
-                                    if (mSel) FluxPrefs.withAlpha(theme.accent, 38) else (if (isUiDark()) "#0E0E0E" else "#F4F5F7"),
+                                    if (mSel) FluxPrefs.withAlpha(theme.accent, 38) else Color.parseColor(if (isUiDark()) "#0E0E0E" else "#F4F5F7"),
                                     12f,
-                                    if (mSel) theme.accent else cardBorder(),
-                                    if (mSel) 1.6f else 1f
+                                    if (mSel) theme.accent else cardBorder()
                                 )
                                 setPadding(dp(12), dp(10), dp(12), dp(10))
                                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -1213,8 +1212,7 @@ class MainActivity : AppCompatActivity() {
                 upTxt.addView(TextView(this).apply { text = "Add My Font"; textSize = 15f; paint.isFakeBoldText = true; setTextColor(Color.parseColor(txtMain())) })
                 upTxt.addView(TextView(this).apply { text = "Upload .ttf, .otf, or .woff2 for Bangla & English"; textSize = 12f; setTextColor(Color.parseColor(txtMuted())) })
                 val upBtn = TextView(this).apply {
-                    text = "+
-Upload"
+                    text = "+\nUpload"
                     textSize = 12.5f
                     paint.isFakeBoldText = true
                     gravity = Gravity.CENTER
