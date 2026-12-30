@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Flux Board</string>
+    <string name="ime_subtype_en">English (US)</string>
+    <string name="ime_subtype_bn">Bangla (Bangladesh)</string>
+</resources>
