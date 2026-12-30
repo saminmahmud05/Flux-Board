@@ -215,7 +215,7 @@ object FluxPrefs {
     fun isEmojiPred(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_EMOJI_PRED, true)
     fun isVoiceOn(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_VOICE, true)
     fun isVibrateOn(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_VIBRATE, true)
-    fun getVibrateMs(ctx: Context): Int = prefs(ctx).getInt(KEY_VIB_MS, 20).coerceIn(5, 60)
+    fun getVibrateMs(ctx: Context): Int = prefs(ctx).getInt(KEY_VIB_MS, 10).coerceIn(5, 60)
     fun isSoundOn(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_SOUND, false)
     fun getSoundVolPct(ctx: Context): Int = prefs(ctx).getInt(KEY_SOUND_VOL, 60).coerceIn(0, 100)
     fun getOneHanded(ctx: Context): String = prefs(ctx).getString(KEY_ONE_HANDED, "none") ?: "none"
@@ -398,6 +398,19 @@ object FluxPrefs {
     }
 
     /** Crisp top-strip icon color that stays clearly legible on both dark and light theme shells. */
+    /**
+     * Borderless key text color: uses the key's vibrant color when it contrasts with shellBg,
+     * and falls back to crisp shell-contrasting color (#E6E6E4 / #22252A) when they would blend
+     * (fixes Mint Obsidian #5, Matcha Sky #7, Vintage Espresso #10, Berry Retro, Copper Leather).
+     */
+    fun borderlessTextColor(theme: FluxTheme, keyBgHex: String): Int {
+        val sc = Color.parseColor(theme.shellBg)
+        val kc = Color.parseColor(keyBgHex)
+        val sLum = 0.299 * Color.red(sc) + 0.587 * Color.green(sc) + 0.114 * Color.blue(sc)
+        val kLum = 0.299 * Color.red(kc) + 0.587 * Color.green(kc) + 0.114 * Color.blue(kc)
+        return if (kotlin.math.abs(sLum - kLum) < 62.0) stripIconColor(theme) else kc
+    }
+
     fun stripIconColor(theme: FluxTheme): Int {
         return Color.parseColor(if (isDarkBg(theme.shellBg)) "#E6E6E4" else "#22252A")
     }
@@ -426,12 +439,23 @@ object FluxPrefs {
             }
         }
         if (!useShadow) return face
+        val baseS = Color.parseColor(shadowHex)
+        // Subtle crisp dark bottom bar under every keycap (matches zoomed screenshots across all 12 themes)
+        val darkened = if (shadowHex.equals("#8f5c32", ignoreCase = true)) {
+            baseS
+        } else {
+            Color.rgb(
+                (Color.red(baseS) * 0.68f).toInt(),
+                (Color.green(baseS) * 0.68f).toInt(),
+                (Color.blue(baseS) * 0.68f).toInt()
+            )
+        }
         val lip = GradientDrawable().apply {
-            setColor(Color.parseColor(shadowHex))
+            setColor(darkened)
             cornerRadius = radPx
         }
         val ld = android.graphics.drawable.LayerDrawable(arrayOf(lip, face))
-        val lipPx = (2.2f * d).toInt().coerceAtLeast(2)
+        val lipPx = (3.4f * d).toInt().coerceAtLeast(3)
         ld.setLayerInset(1, 0, 0, 0, lipPx)
         return ld
     }

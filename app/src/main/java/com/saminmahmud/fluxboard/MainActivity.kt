@@ -44,6 +44,8 @@ class MainActivity : AppCompatActivity() {
     private var dockDraft = ""
     private var dockContainer: LinearLayout? = null
     private var dockMsgTv: TextView? = null
+    private var dockEditTextRef: EditText? = null
+    private var navPillRef: View? = null
     private var previewSampleKey: View? = null
     private var previewSampleLabel: String = "g"
     private var dockClearBtn: ImageView? = null
@@ -53,6 +55,7 @@ class MainActivity : AppCompatActivity() {
     private var activeDimSheet: String? = null // e.g. "typing"
     private var currentVersion = "v1.0.0"
     private var inOnboarding = false
+    private var showingSplash = true
 
     // FIX: Auto-detect Step 2 immediately even when system picker closes WITHOUT triggering onResume()!
     private val imePollRunnable = object : Runnable {
@@ -101,6 +104,90 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun renderSplashScreen() {
+        val theme = FluxPrefs.getTheme(this)
+        window.statusBarColor = Color.parseColor(bgColor())
+        window.navigationBarColor = Color.parseColor(bgColor())
+
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor(bgColor()))
+        }
+        val center = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
+            alpha = 0f
+            scaleX = 0.86f
+            scaleY = 0.86f
+        }
+        val logo = ImageView(this).apply {
+            setImageResource(R.mipmap.ic_launcher)
+            layoutParams = LinearLayout.LayoutParams(dp(96), dp(96)).apply { bottomMargin = dp(18) }
+        }
+        val title = TextView(this).apply {
+            text = "Flux Board"
+            textSize = 26f
+            paint.isFakeBoldText = true
+            letterSpacing = 0.02f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor(txtMain()))
+        }
+        val sub = TextView(this).apply {
+            text = "Bangla & English Keyboard"
+            textSize = 12.5f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor(txtMuted()))
+            setPadding(0, dp(4), 0, dp(22))
+        }
+        val barBg = FrameLayout(this).apply {
+            background = FluxPrefs.roundedBg(this@MainActivity, if (isUiDark()) "#242426" else "#E6E8EC", 99f)
+            layoutParams = LinearLayout.LayoutParams(dp(110), dp(4))
+        }
+        val barFill = View(this).apply {
+            background = FluxPrefs.roundedBg(this@MainActivity, theme.accent, 99f)
+            layoutParams = FrameLayout.LayoutParams(dp(0), ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+        barBg.addView(barFill)
+
+        center.addView(logo)
+        center.addView(title)
+        center.addView(sub)
+        center.addView(barBg)
+        root.addView(center)
+        setContentView(root)
+
+        val interp = android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
+        center.animate()
+            .alpha(1f).scaleX(1f).scaleY(1f)
+            .setDuration(420L)
+            .setInterpolator(interp)
+            .start()
+
+        val anim = android.animation.ValueAnimator.ofInt(0, dp(110)).apply {
+            duration = 780L
+            interpolator = interp
+            addUpdateListener { va ->
+                val lp = barFill.layoutParams
+                lp.width = va.animatedValue as Int
+                barFill.layoutParams = lp
+            }
+        }
+        anim.start()
+
+        handler.postDelayed({
+            if (isFinishing || isDestroyed) return@postDelayed
+            root.animate().alpha(0f).setDuration(200L).withEndAction {
+                showingSplash = false
+                renderScreen()
+                askStoragePermissionFirstOpen()
+            }.start()
+        }, 880L)
+    }
+
     private fun askStoragePermissionFirstOpen() {
         val prefs = FluxPrefs.prefs(this)
         if (prefs.getBoolean("asked_storage_once", false)) return
@@ -128,8 +215,7 @@ class MainActivity : AppCompatActivity() {
         intent?.getStringExtra("open_tab")?.let { if (it.isNotEmpty()) activeTab = it }
         contentResolver.registerContentObserver(Settings.Secure.getUriFor(Settings.Secure.DEFAULT_INPUT_METHOD), false, imeObserver)
         contentResolver.registerContentObserver(Settings.Secure.getUriFor(Settings.Secure.ENABLED_INPUT_METHODS), false, imeObserver)
-        renderScreen()
-        askStoragePermissionFirstOpen()
+        renderSplashScreen()
         if (intent?.getBooleanExtra("request_mic", false) == true && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
             if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 102)
@@ -168,7 +254,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        renderScreen()
+        if (!showingSplash) renderScreen()
     }
 
     override fun onDestroy() {
@@ -431,6 +517,9 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
             setOnClickListener { activeTab = "settings"; renderMainShell() }
         })
+        nav.visibility = if (dockOpen) View.GONE else View.VISIBLE
+        nav.alpha = if (dockOpen) 0f else 1f
+        navPillRef = nav
         outer.addView(nav)
 
         if (activeDimSheet != null) {
@@ -1431,7 +1520,7 @@ class MainActivity : AppCompatActivity() {
                             FluxPrefs.prefs(this@MainActivity).edit().putString(FluxPrefs.KEY_POPUP_STYLE, sid).apply()
                             renderMainShell()
                             // Immediately play the selected pop-up animation on the preview keyboard above!
-                            handler.postDelayed({ showPreviewPopupAnim(theme, sid) }, 90L)
+                            handler.postDelayed({ try { showPreviewPopupAnim(theme, sid) } catch (_: Throwable) {} }, 120L)
                         }
                     }
                     tile.addView(TextView(this).apply {
@@ -1536,28 +1625,40 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showPreviewPopupAnim(theme: FluxTheme, style: String) {
-        val anchor = previewSampleKey ?: return
-        if (!anchor.isAttachedToWindow || anchor.width == 0) return
-        val rad = when (style) {
-            "square" -> 4f
-            "fluid", "burst" -> 26f
-            else -> 16f
-        }
-        val isBn = previewLang in listOf("avro", "probhat", "jatiyo")
-        val pv = TextView(this).apply {
-            text = previewSampleLabel
-            textSize = 22f
-            typeface = FluxPrefs.getTypefaceForLang(this@MainActivity, isBn)
-            paint.isFakeBoldText = true
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor(theme.accentText))
-            background = FluxPrefs.roundedBg(this@MainActivity, theme.accent, rad)
-            pivotX = dp(24).toFloat()
-            pivotY = dp(48).toFloat()
-        }
-        val pop = android.widget.PopupWindow(pv, dp(48), dp(48), false).apply { isTouchable = false }
         try {
-            pop.showAsDropDown(anchor, (anchor.width - dp(48)) / 2, -(anchor.height + dp(52)))
+            if (isFinishing || isDestroyed) return
+            val anchor = previewSampleKey ?: return
+            if (!anchor.isAttachedToWindow || anchor.width <= 0 || anchor.height <= 0) return
+            val decor = window?.decorView as? FrameLayout ?: return
+            val loc = IntArray(2)
+            val dLoc = IntArray(2)
+            anchor.getLocationInWindow(loc)
+            decor.getLocationInWindow(dLoc)
+
+            val rad = when (style) {
+                "square" -> 4f
+                "fluid", "burst" -> 26f
+                else -> 16f
+            }
+            val sizePx = dp(48)
+            val isBn = previewLang in listOf("avro", "probhat", "jatiyo")
+            val pv = TextView(this).apply {
+                text = previewSampleLabel
+                textSize = 22f
+                typeface = FluxPrefs.getTypefaceForLang(this@MainActivity, isBn)
+                paint.isFakeBoldText = true
+                gravity = Gravity.CENTER
+                elevation = dp(20).toFloat()
+                setTextColor(Color.parseColor(theme.accentText))
+                background = FluxPrefs.roundedBg(this@MainActivity, theme.accent, rad)
+                pivotX = sizePx / 2f
+                pivotY = sizePx.toFloat()
+                layoutParams = FrameLayout.LayoutParams(sizePx, sizePx).apply {
+                    leftMargin = (loc[0] - dLoc[0]) + (anchor.width - sizePx) / 2
+                    topMargin = ((loc[1] - dLoc[1]) - sizePx - dp(6)).coerceAtLeast(dp(8))
+                }
+            }
+            decor.addView(pv)
             when (style) {
                 "square" -> {
                     pv.scaleX = 0.8f; pv.scaleY = 0.8f; pv.alpha = 0f
@@ -1566,13 +1667,15 @@ class MainActivity : AppCompatActivity() {
                 "fluid" -> {
                     pv.scaleX = 0.62f; pv.scaleY = 0.62f; pv.translationY = dp(12).toFloat()
                     pv.animate().scaleX(1f).scaleY(1f).translationY(0f).setDuration(190L)
-                        .setInterpolator(android.view.animation.OvershootInterpolator(2.8f)).start()
+                        .setInterpolator(android.view.animation.OvershootInterpolator(2.6f)).start()
                 }
                 "burst" -> {
-                    pv.scaleX = 0.55f; pv.scaleY = 0.55f; pv.alpha = 0.6f
+                    pv.scaleX = 0.55f; pv.scaleY = 0.55f; pv.alpha = 0.65f
                     pv.animate().scaleX(1.2f).scaleY(1.2f).alpha(1f).setDuration(110L)
                         .withEndAction {
-                            pv.animate().scaleX(1f).scaleY(1f).setDuration(100L).start()
+                            try {
+                                if (pv.isAttachedToWindow) pv.animate().scaleX(1f).scaleY(1f).setDuration(100L).start()
+                            } catch (_: Throwable) {}
                         }.start()
                 }
                 else -> {
@@ -1581,10 +1684,14 @@ class MainActivity : AppCompatActivity() {
                         .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
                 }
             }
-            handler.postDelayed({ try { pop.dismiss() } catch (_: Throwable) {} }, 560L)
+            handler.postDelayed({
+                try {
+                    pv.animate().cancel()
+                    decor.removeView(pv)
+                } catch (_: Throwable) {}
+            }, 620L)
         } catch (_: Throwable) {}
     }
-
     private fun buildMiniKeyboardPreview(theme: FluxTheme): LinearLayout {
         val borders = FluxPrefs.hasKeyBorders(this)
         val shadow = FluxPrefs.hasKeyShadow(this)
@@ -1638,7 +1745,7 @@ class MainActivity : AppCompatActivity() {
                     textSize = if (largeTxt) 14f else 12f
                     typeface = tf
                     gravity = Gravity.CENTER
-                    setTextColor(Color.parseColor(if (borders) nFg else nBg))
+                    setTextColor(if (borders) Color.parseColor(nFg) else FluxPrefs.borderlessTextColor(theme, nBg))
                     background = kcBg(nBg, false)
                     elevation = if (borders && shadow) dp(1).toFloat() else 0f
                     layoutParams = LinearLayout.LayoutParams(0, dp((26f * scale).toInt()).coerceIn(dp(22), dp(34)), 1f).apply { marginStart = dp(1); marginEnd = dp(1) }
@@ -1698,12 +1805,12 @@ class MainActivity : AppCompatActivity() {
                     text = k
                     textSize = if (isSpec) (if (largeTxt) 16f else 14f) else (if (largeTxt) 17.5f else 15f)
                     typeface = tf; gravity = Gravity.CENTER
-                    setTextColor(Color.parseColor(if (borders) fg else bg))
+                    setTextColor(if (borders) Color.parseColor(fg) else FluxPrefs.borderlessTextColor(theme, bg))
                     layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                 })
                 if (showHints && curLang in listOf("en", "en_uk", "avro") && numHints.containsKey(k)) {
                     cell.addView(TextView(this).apply {
-                        text = numHints[k]; textSize = 7.5f; setTextColor(Color.parseColor(if (borders) theme.keySub else bg))
+                        text = numHints[k]; textSize = 7.5f; setTextColor(if (borders) Color.parseColor(theme.keySub) else FluxPrefs.borderlessTextColor(theme, bg))
                         layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
                             topMargin = dp(1); rightMargin = dp(3)
                         }
@@ -1720,41 +1827,62 @@ class MainActivity : AppCompatActivity() {
         bot.addView(TextView(this).apply {
             text = if (isBnNow) "?১২৩" else "?123"
             textSize = if (largeTxt) 11.5f else 10.5f; typeface = tf; gravity = Gravity.CENTER
-            setTextColor(Color.parseColor(if (borders) theme.specialText else theme.specialBg))
+            setTextColor(if (borders) Color.parseColor(theme.specialText) else FluxPrefs.borderlessTextColor(theme, theme.specialBg))
             background = kcBg(theme.specialBg, true)
             layoutParams = LinearLayout.LayoutParams(0, kh, 1.35f).apply { marginEnd = dp(2) }
         })
         bot.addView(ImageView(this).apply {
-            setImageDrawable(FluxIcons.get(this@MainActivity, if (useGlobe) "globe" else "emoji", Color.parseColor(if (borders) theme.specialText else theme.specialBg)))
+            setImageDrawable(FluxIcons.get(this@MainActivity, if (useGlobe) "globe" else "emoji", if (borders) Color.parseColor(theme.specialText) else FluxPrefs.borderlessTextColor(theme, theme.specialBg)))
             setPadding(dp(7), dp(7), dp(7), dp(7))
             background = kcBg(theme.specialBg, true)
             layoutParams = LinearLayout.LayoutParams(0, kh, 1f).apply { marginEnd = dp(2) }
         })
-        bot.addView(TextView(this).apply {
-            text = ","
-            textSize = 20f; paint.isFakeBoldText = true; includeFontPadding = false
-            setPadding(0, 0, 0, dp(4)); gravity = Gravity.CENTER
-            setTextColor(Color.parseColor(if (borders) theme.specialText else theme.specialBg))
-            background = kcBg(theme.specialBg, true)
-            layoutParams = LinearLayout.LayoutParams(0, kh, 0.9f).apply { marginEnd = dp(2) }
-        })
+        if (useGlobe) {
+            val cWrap = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                background = kcBg(theme.specialBg, true)
+                layoutParams = LinearLayout.LayoutParams(0, kh, 0.9f).apply { marginEnd = dp(2) }
+            }
+            cWrap.addView(TextView(this).apply {
+                text = ","
+                textSize = 15f; paint.isFakeBoldText = true; includeFontPadding = false
+                gravity = Gravity.CENTER
+                setTextColor(if (borders) Color.parseColor(theme.specialText) else FluxPrefs.borderlessTextColor(theme, theme.specialBg))
+            })
+            cWrap.addView(ImageView(this).apply {
+                setImageDrawable(FluxIcons.get(this@MainActivity, "emoji", if (borders) Color.parseColor(theme.specialText) else FluxPrefs.borderlessTextColor(theme, theme.specialBg)))
+                alpha = 0.72f
+                layoutParams = LinearLayout.LayoutParams(dp(9), dp(9)).apply { bottomMargin = dp(2) }
+            })
+            bot.addView(cWrap)
+        } else {
+            bot.addView(TextView(this).apply {
+                text = ","
+                textSize = 20f; paint.isFakeBoldText = true; includeFontPadding = false
+                setPadding(0, 0, 0, dp(4)); gravity = Gravity.CENTER
+                setTextColor(if (borders) Color.parseColor(theme.specialText) else FluxPrefs.borderlessTextColor(theme, theme.specialBg))
+                background = kcBg(theme.specialBg, true)
+                layoutParams = LinearLayout.LayoutParams(0, kh, 0.9f).apply { marginEnd = dp(2) }
+            })
+        }
         bot.addView(TextView(this).apply {
             text = FluxPrefs.langLabel(curLang)
             textSize = if (largeTxt) 12.5f else 11f; typeface = tf; gravity = Gravity.CENTER
-            setTextColor(Color.parseColor(if (borders) theme.spaceText else theme.spaceBg))
+            setTextColor(if (borders) Color.parseColor(theme.spaceText) else FluxPrefs.borderlessTextColor(theme, theme.spaceBg))
             background = kcBg(theme.spaceBg, true)
             layoutParams = LinearLayout.LayoutParams(0, kh, 3.3f).apply { marginEnd = dp(2) }
         })
         bot.addView(TextView(this).apply {
             text = if (isBnNow) "।" else "."
             textSize = if (isBnNow) 15f else 17f; paint.isFakeBoldText = true; typeface = tf; gravity = Gravity.CENTER
-            setTextColor(Color.parseColor(if (borders) theme.specialText else theme.specialBg))
+            setTextColor(if (borders) Color.parseColor(theme.specialText) else FluxPrefs.borderlessTextColor(theme, theme.specialBg))
             background = kcBg(theme.specialBg, true)
             layoutParams = LinearLayout.LayoutParams(0, kh, 0.9f).apply { marginEnd = dp(2) }
         })
         bot.addView(TextView(this).apply {
             text = "↵"; textSize = 14f; typeface = tf; gravity = Gravity.CENTER
-            setTextColor(Color.parseColor(if (borders) theme.accentText else theme.accent))
+            setTextColor(if (borders) Color.parseColor(theme.accentText) else FluxPrefs.borderlessTextColor(theme, theme.accent))
             background = kcBg(theme.accent, true)
             layoutParams = LinearLayout.LayoutParams(0, kh, 1.35f)
         })
@@ -1769,7 +1897,7 @@ class MainActivity : AppCompatActivity() {
             for (ar in listOf("←", "↑", "↓", "→")) {
                 aRow.addView(TextView(this).apply {
                     text = ar; textSize = 13f; gravity = Gravity.CENTER
-                    setTextColor(Color.parseColor(if (borders) theme.specialText else theme.specialBg))
+                    setTextColor(if (borders) Color.parseColor(theme.specialText) else FluxPrefs.borderlessTextColor(theme, theme.specialBg))
                     background = kcBg(theme.specialBg, true)
                     layoutParams = LinearLayout.LayoutParams(0, dp(26), 1f).apply { marginStart = dp(2); marginEnd = dp(2) }
                 })
@@ -2595,54 +2723,68 @@ class MainActivity : AppCompatActivity() {
     private fun toggleDockAnimated(open: Boolean) {
         val dock = dockContainer ?: return
         val fab = fabBtn ?: return
+        val nav = navPillRef
         val theme = FluxPrefs.getTheme(this)
         if (dockAnimating && dockOpen == open) return
         dockOpen = open
         dockAnimating = true
         val interp = android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
 
         dock.animate().cancel()
         fab.animate().cancel()
+        nav?.animate()?.cancel()
 
         if (open) {
+            // Hide Home | Settings pill smoothly
+            if (nav != null) {
+                nav.animate().alpha(0f).translationY(dp(40).toFloat()).setDuration(180L).setInterpolator(interp)
+                    .withEndAction { nav.visibility = View.GONE }.start()
+            }
             dock.visibility = View.VISIBLE
             dock.alpha = 0f
             dock.post {
-                val dh = dock.height.coerceAtLeast(dp(340)).toFloat()
+                val dh = dock.height.coerceAtLeast(dp(116)).toFloat()
                 dock.translationY = dh
                 dock.animate()
                     .translationY(0f)
                     .alpha(1f)
-                    .setDuration(290L)
+                    .setDuration(240L)
                     .setInterpolator(interp)
-                    .withEndAction { dockAnimating = false }
+                    .withEndAction {
+                        dockAnimating = false
+                        dockEditTextRef?.let { et ->
+                            et.requestFocus()
+                            imm.showSoftInput(et, InputMethodManager.SHOW_IMPLICIT)
+                        }
+                    }
                     .start()
 
-                // Slide FAB smoothly upward right above the open dock & morph icon to down-chevron
-                val targetShift = (dh - dp(86)).coerceAtLeast(dp(240).toFloat())
+                val targetShift = (dh - dp(72)).coerceAtLeast(dp(48).toFloat())
                 fab.animate()
                     .translationY(-targetShift)
                     .scaleX(0.92f).scaleY(0.92f)
-                    .setDuration(145L)
+                    .setDuration(130L)
                     .setInterpolator(interp)
                     .withEndAction {
                         fab.setImageDrawable(FluxIcons.get(this@MainActivity, "hide", Color.parseColor(theme.accentText)))
-                        fab.animate()
-                            .scaleX(1f).scaleY(1f)
-                            .setDuration(145L)
-                            .setInterpolator(interp)
-                            .start()
+                        fab.animate().scaleX(1f).scaleY(1f).setDuration(130L).setInterpolator(interp).start()
                     }
                     .start()
 
                 mainScrollRef?.setPadding(dp(16), dp(20), dp(16), (dh + dp(18)).toInt())
             }
         } else {
-            val dh = dock.height.coerceAtLeast(dp(340)).toFloat()
+            // Dismiss the real system keyboard first
+            dockEditTextRef?.let { et ->
+                try { imm.hideSoftInputFromWindow(et.windowToken, 0) } catch (_: Throwable) {}
+                et.clearFocus()
+            }
+            val dh = dock.height.coerceAtLeast(dp(116)).toFloat()
             dock.animate()
                 .translationY(dh)
                 .alpha(0f)
-                .setDuration(250L)
+                .setDuration(210L)
                 .setInterpolator(interp)
                 .withEndAction {
                     dock.visibility = View.GONE
@@ -2650,32 +2792,34 @@ class MainActivity : AppCompatActivity() {
                 }
                 .start()
 
-            // Slide FAB smoothly back down to its resting raised position & morph back to keyboard icon
+            // Restore Home | Settings pill smoothly
+            if (nav != null) {
+                nav.visibility = View.VISIBLE
+                nav.alpha = 0f
+                nav.translationY = dp(32).toFloat()
+                nav.animate().alpha(1f).translationY(0f).setDuration(220L).setInterpolator(interp).start()
+            }
+
             fab.animate()
                 .translationY(0f)
                 .scaleX(0.92f).scaleY(0.92f)
-                .setDuration(125L)
+                .setDuration(120L)
                 .setInterpolator(interp)
                 .withEndAction {
                     fab.setImageDrawable(FluxIcons.get(this@MainActivity, "keyboard", Color.parseColor(theme.accentText)))
-                    fab.animate()
-                        .scaleX(1f).scaleY(1f)
-                        .setDuration(125L)
-                        .setInterpolator(interp)
-                        .start()
+                    fab.animate().scaleX(1f).scaleY(1f).setDuration(120L).setInterpolator(interp).start()
                 }
                 .start()
 
             mainScrollRef?.setPadding(dp(16), dp(20), dp(16), dp(156))
         }
     }
-
     private fun buildInlineTypingDock(theme: FluxTheme): LinearLayout {
         val dock = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = FluxPrefs.roundedBg(this@MainActivity, bgColor(), 0f)
             elevation = dp(10).toFloat()
-            setPadding(dp(10), dp(8), dp(10), dp(82))
+            setPadding(dp(12), dp(10), dp(12), dp(12))
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -2683,14 +2827,14 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // Row 1: "Input mode preview" | Standard | Chat
+        // Row 1: "Test Flux Board" | Standard | Chat
         val modeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), dp(2), dp(4), dp(8))
+            setPadding(dp(2), 0, dp(2), dp(8))
         }
         modeRow.addView(TextView(this).apply {
-            text = "Input mode preview"
+            text = "Try Flux Board"
             textSize = 12f
             setTextColor(Color.parseColor(txtMuted()))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -2707,30 +2851,61 @@ class MainActivity : AppCompatActivity() {
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     marginStart = dp(6)
                 }
-                setOnClickListener { dockChatMode = isChat; rebuildDockInner() }
+                setOnClickListener {
+                    dockChatMode = isChat
+                    dockEditTextRef?.let { et ->
+                        et.inputType = if (isChat) {
+                            android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_SHORT_MESSAGE
+                        } else {
+                            android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                        }
+                        et.imeOptions = if (isChat) android.view.inputmethod.EditorInfo.IME_ACTION_SEND else android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                        val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+                        imm.restartInput(et)
+                        imm.showSoftInput(et, InputMethodManager.SHOW_IMPLICIT)
+                    }
+                    rebuildDockInner()
+                }
             })
         }
         dock.addView(modeRow)
 
-        // Row 2: "Type a message..." box with Copy | Clear (X) | Collapse (v)
+        // Row 2: REAL EditText so the REAL Flux Board keyboard pops up from the bottom!
         val inputCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = FluxPrefs.roundedBg(this@MainActivity, cardColor(), 16f, cardBorder())
-            setPadding(dp(14), dp(8), dp(8), dp(8))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(8)
-            }
+            background = FluxPrefs.roundedBg(this@MainActivity, cardColor(), 16f, theme.accent, 1.4f)
+            setPadding(dp(12), dp(4), dp(8), dp(4))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
-        val msgTv = TextView(this).apply {
-            text = if (dockDraft.isEmpty()) "Type a message..." else dockDraft
+        val et = EditText(this).apply {
+            hint = "Type a message..."
+            setText(dockDraft)
+            setSelection(text.length)
             textSize = 15f
             maxLines = 2
-            setTextColor(Color.parseColor(if (dockDraft.isEmpty()) txtMuted() else txtMain()))
+            background = null
+            setTextColor(Color.parseColor(txtMain()))
+            setHintTextColor(Color.parseColor(txtMuted()))
+            setPadding(dp(4), dp(10), dp(4), dp(10))
+            inputType = if (dockChatMode) {
+                android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_SHORT_MESSAGE
+            } else {
+                android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            }
+            imeOptions = if (dockChatMode) android.view.inputmethod.EditorInfo.IME_ACTION_SEND else android.view.inputmethod.EditorInfo.IME_ACTION_DONE
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener { showTryKeyboardDialog() }
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) {
+                    dockDraft = s?.toString().orEmpty()
+                    dockClearBtn?.alpha = if (dockDraft.isEmpty()) 0.4f else 1f
+                }
+            })
         }
-        dockMsgTv = msgTv
+        dockEditTextRef = et
+
         fun barIcon(kind: String, onClick: () -> Unit): ImageView {
             return ImageView(this).apply {
                 setImageDrawable(FluxIcons.get(this@MainActivity, kind, Color.parseColor(txtMain())))
@@ -2740,7 +2915,7 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener { onClick() }
             }
         }
-        inputCard.addView(msgTv)
+        inputCard.addView(et)
         inputCard.addView(barIcon("clipboard") {
             if (dockDraft.isNotEmpty()) {
                 val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -2749,61 +2924,18 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show()
             }
         })
-        val clearBtn = barIcon("close") { dockDraft = ""; refreshDockDraftUi() }.apply {
+        val clearBtn = barIcon("close") {
+            dockDraft = ""
+            et.setText("")
+            alpha = 0.4f
+        }.apply {
             alpha = if (dockDraft.isEmpty()) 0.4f else 1f
         }
         dockClearBtn = clearBtn
         inputCard.addView(clearBtn)
-        // FAB rides above dock as down-chevron toggle (matches SwiftKey recording)
         dock.addView(inputCard)
-
-        // Chat-only Emoji fast-access row above top strip (matches screenshot 1000123014.jpg!)
-        if (dockChatMode && FluxPrefs.isEmojiFastRow(this)) {
-            val emRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(2), dp(2), dp(2), dp(6))
-            }
-            for (em in listOf("😂","😘","😀","❤️","😭","😃","😄","😎","🔥","👍")) {
-                emRow.addView(TextView(this).apply {
-                    text = em; textSize = 19f; gravity = Gravity.CENTER
-                    layoutParams = LinearLayout.LayoutParams(0, dp(32), 1f)
-                    setOnClickListener { dockDraft += em; refreshDockDraftUi() }
-                })
-            }
-            dock.addView(emRow)
-        }
-
-        // Top strip preview: reflects pinned tools + Voice typing + Suggestion strip settings!
-        if (FluxPrefs.isSuggStripOn(this)) {
-            val strip = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(2), dp(2), dp(2), dp(6))
-            }
-            val stripIcons = mutableListOf("grid")
-            stripIcons.addAll(FluxPrefs.getPinnedTools(this).take(4))
-            if (FluxPrefs.isVoiceOn(this)) stripIcons.add("mic")
-            for (ico in stripIcons) {
-                strip.addView(ImageView(this).apply {
-                    setImageDrawable(FluxIcons.get(this@MainActivity, ico, FluxPrefs.stripIconColor(theme)))
-                    setPadding(dp(8), dp(8), dp(8), dp(8))
-                    background = if (ico == "mic") FluxPrefs.roundedBg(this@MainActivity, if (isUiDark()) "#242424" else "#EAECEF", 18f) else null
-                    layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f)
-                    setOnClickListener {
-                        if (ico == "theme") { dockOpen = false; activeTab = "themes"; renderMainShell() }
-                        else if (ico == "settings") { dockOpen = false; activeTab = "settings"; renderMainShell() }
-                    }
-                })
-            }
-            dock.addView(strip)
-        }
-
-        // Live 4-row preview keyboard
-        dock.addView(buildMiniKeyboardPreview(theme))
         return dock
     }
-
     private fun showTryKeyboardDialog() {
         val et = EditText(this).apply {
             hint = "Tap here to test Flux Board..."
@@ -2871,39 +3003,232 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Throwable) {}
     }
 
-    private fun startDirectApkDownload(tag: String, apkUrl: String) {
+    private fun launchApkInstaller(apkFile: java.io.File) {
         try {
-            val dm = getSystemService(DOWNLOAD_SERVICE) as android.app.DownloadManager
-            val req = android.app.DownloadManager.Request(Uri.parse(apkUrl))
-                .setTitle("Flux Board $tag")
-                .setDescription("Downloading Flux Board update...")
-                .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setMimeType("application/vnd.android.package-archive")
-                .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, "Flux-Board-$tag.apk")
-            dm.enqueue(req)
-            Toast.makeText(this, "Downloading Flux Board $tag... Check your notifications!", Toast.LENGTH_LONG).show()
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+                !packageManager.canRequestPackageInstalls()) {
+                Toast.makeText(this, "Allow 'Install unknown apps' for Flux Board to finish updating", Toast.LENGTH_LONG).show()
+                startActivity(
+                    Intent(
+                        android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+                return
+            }
+            val apkUri = androidx.core.content.FileProvider.getUriForFile(
+                this,
+                "$packageName.fileprovider",
+                apkFile
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(installIntent)
         } catch (_: Throwable) {
-            try {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl)))
-            } catch (_: Throwable) {}
+            Toast.makeText(this, "Update downloaded to app files. Please allow unknown-app install.", Toast.LENGTH_LONG).show()
         }
     }
 
-    private fun playSoundPreview(style: String) {
-        try {
-            val am = getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return
-            if (am.ringerMode != android.media.AudioManager.RINGER_MODE_NORMAL) return
-            val fx = when (style) {
-                "pop" -> android.media.AudioManager.FX_KEYPRESS_SPACEBAR
-                "typewriter" -> android.media.AudioManager.FX_KEYPRESS_RETURN
-                "soft" -> android.media.AudioManager.FX_KEYPRESS_STANDARD
-                else -> android.media.AudioManager.FX_KEY_CLICK
-            }
-            val vol = (FluxPrefs.getSoundVolPct(this) / 100f).coerceIn(0.05f, 1f)
-            am.playSoundEffect(fx, vol)
-        } catch (_: Throwable) {}
-    }
+    private fun showProfessionalUpdateDialog(tag: String, installed: String, notes: String, apkUrl: String) {
+        if (isFinishing || isDestroyed) return
+        val theme = FluxPrefs.getTheme(this)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = FluxPrefs.roundedBg(this@MainActivity, if (isUiDark()) "#141416" else "#FFFFFF", 24f, cardBorder())
+            setPadding(dp(22), dp(22), dp(22), dp(18))
+        }
 
+        // Top hero row: Logo + Title + New version pill
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(14)
+            }
+        }
+        head.addView(ImageView(this).apply {
+            setImageResource(R.mipmap.ic_launcher)
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(12) }
+        })
+        head.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            addView(TextView(this@MainActivity).apply {
+                text = "Update Available"
+                textSize = 18.5f
+                paint.isFakeBoldText = true
+                setTextColor(Color.parseColor(txtMain()))
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "v$installed  →  $tag"
+                textSize = 12.5f
+                setTextColor(Color.parseColor(theme.accent))
+                paint.isFakeBoldText = true
+                setPadding(0, dp(2), 0, 0)
+            })
+        })
+        root.addView(head)
+
+        // Release notes card
+        val notesCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = FluxPrefs.roundedBg(this@MainActivity, cardColor(), 14f, cardBorder())
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(14)
+            }
+        }
+        notesCard.addView(TextView(this).apply {
+            text = "WHAT'S NEW"
+            textSize = 10.5f
+            letterSpacing = 0.08f
+            paint.isFakeBoldText = true
+            setTextColor(Color.parseColor(txtMuted()))
+            setPadding(0, 0, 0, dp(6))
+        })
+        notesCard.addView(TextView(this).apply {
+            text = if (notes.isNotBlank()) notes.take(400) else "Bug fixes, smoother animations, and performance improvements."
+            textSize = 12.5f
+            setTextColor(Color.parseColor(txtMain()))
+        })
+        root.addView(notesCard)
+
+        // Progress bar + status (hidden until download starts)
+        val progWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(12)
+            }
+        }
+        val statusTv = TextView(this).apply {
+            text = "Preparing download..."
+            textSize = 12f
+            setTextColor(Color.parseColor(txtMuted()))
+            setPadding(0, 0, 0, dp(6))
+        }
+        val pBar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            progressTintList = android.content.res.ColorStateList.valueOf(Color.parseColor(theme.accent))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(8))
+        }
+        progWrap.addView(statusTv)
+        progWrap.addView(pBar)
+        root.addView(progWrap)
+
+        // Action buttons
+        val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val laterBtn = TextView(this).apply {
+            text = "Later"
+            textSize = 14f
+            gravity = Gravity.CENTER
+            paint.isFakeBoldText = true
+            setTextColor(Color.parseColor(txtMuted()))
+            background = FluxPrefs.roundedBg(this@MainActivity, cardColor(), 14f, cardBorder())
+            setPadding(0, dp(12), 0, dp(12))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+        }
+        val updateBtn = TextView(this).apply {
+            text = "Update Now"
+            textSize = 14f
+            gravity = Gravity.CENTER
+            paint.isFakeBoldText = true
+            setTextColor(Color.parseColor(theme.accentText))
+            background = FluxPrefs.roundedBg(this@MainActivity, theme.accent, 14f)
+            setPadding(0, dp(12), 0, dp(12))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f).apply { marginStart = dp(6) }
+        }
+        btnRow.addView(laterBtn)
+        btnRow.addView(updateBtn)
+        root.addView(btnRow)
+
+        val dlg = android.app.AlertDialog.Builder(this).setView(root).setCancelable(true).create()
+        dlg.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+
+        var downloadedFile: java.io.File? = null
+        var downloading = false
+
+        laterBtn.setOnClickListener { dlg.dismiss() }
+        updateBtn.setOnClickListener {
+            val ready = downloadedFile
+            if (ready != null && ready.exists()) {
+                launchApkInstaller(ready)
+                return@setOnClickListener
+            }
+            if (downloading) return@setOnClickListener
+            downloading = true
+            dlg.setCancelable(false)
+            progWrap.visibility = View.VISIBLE
+            updateBtn.text = "Downloading..."
+            updateBtn.alpha = 0.72f
+            laterBtn.isEnabled = false
+            laterBtn.alpha = 0.45f
+
+            netExec.execute {
+                try {
+                    val outDir = getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) ?: cacheDir
+                    if (!outDir.exists()) outDir.mkdirs()
+                    val apkFile = java.io.File(outDir, "Flux-Board-$tag.apk")
+                    if (apkFile.exists()) apkFile.delete()
+
+                    val conn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
+                        instanceFollowRedirects = true
+                        setRequestProperty("User-Agent", "FluxBoard-Updater")
+                        connectTimeout = 10000
+                        readTimeout = 25000
+                    }
+                    val total = conn.contentLengthLong.coerceAtLeast(1L)
+                    var readTotal = 0L
+                    var lastPct = -1
+                    conn.inputStream.use { input ->
+                        java.io.FileOutputStream(apkFile).use { fos ->
+                            val buf = ByteArray(16 * 1024)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                fos.write(buf, 0, n)
+                                readTotal += n
+                                val pct = ((readTotal * 100L) / total).toInt().coerceIn(0, 100)
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    handler.post {
+                                        pBar.progress = pct
+                                        statusTv.text = "Downloading update… $pct%"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    handler.post {
+                        downloading = false
+                        downloadedFile = apkFile
+                        pBar.progress = 100
+                        statusTv.text = "Download complete — launching installer..."
+                        updateBtn.text = "Install Update"
+                        updateBtn.alpha = 1f
+                        laterBtn.isEnabled = true
+                        laterBtn.alpha = 1f
+                        dlg.setCancelable(true)
+                        launchApkInstaller(apkFile)
+                    }
+                } catch (_: Throwable) {
+                    handler.post {
+                        downloading = false
+                        dlg.setCancelable(true)
+                        statusTv.text = "Download failed — check connection and retry"
+                        updateBtn.text = "Retry"
+                        updateBtn.alpha = 1f
+                        laterBtn.isEnabled = true
+                        laterBtn.alpha = 1f
+                    }
+                }
+            }
+        }
+        dlg.show()
+    }
     private fun checkGitHubRelease(notify: Boolean) {
         netExec.execute {
             try {
@@ -2938,21 +3263,7 @@ class MainActivity : AppCompatActivity() {
                     handler.post {
                         if (hasUpdate) {
                             showUpdateNotification(clean, finalUrl)
-                            val msg = buildString {
-                                append("A new version of Flux Board ($clean) is available.\nInstalled: v$installed")
-                                if (notes.isNotEmpty()) {
-                                    append("\n\n")
-                                    append(notes.take(280))
-                                }
-                            }
-                            android.app.AlertDialog.Builder(this)
-                                .setTitle("Update Available")
-                                .setMessage(msg)
-                                .setPositiveButton("Download Update") { _, _ ->
-                                    startDirectApkDownload(clean, finalUrl)
-                                }
-                                .setNegativeButton("Later", null)
-                                .show()
+                            showProfessionalUpdateDialog(clean, installed, notes, finalUrl)
                         } else if (notify) {
                             Toast.makeText(this, "You're up to date (v$installed)", Toast.LENGTH_SHORT).show()
                         }
