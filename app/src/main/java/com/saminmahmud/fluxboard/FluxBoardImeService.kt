@@ -7,9 +7,12 @@ import android.content.Intent
 import android.graphics.Color
 import android.inputmethodservice.InputMethodService
 import android.media.AudioManager
+import android.view.HapticFeedbackConstants
+import android.media.AudioAttributes
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -122,6 +125,10 @@ class FluxBoardImeService : InputMethodService() {
     private var trReqSeq = 0L
     private var trErrorMsg = ""
     private var trLoading = false
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var voiceListening = false
+    private var voicePartial = ""
+    private var voiceStatus = "Listening..."
     private var trBuffer = StringBuilder()
     private var trPreviewText = ""
     private var trLastCommitted = ""
@@ -193,9 +200,32 @@ class FluxBoardImeService : InputMethodService() {
     )
     private val offensiveFilter = setOf("damn", "hell", "crap", "idiot", "stupid", "shut up")
     private val nextWordMap = mapOf(
-        "how" to listOf("are", "is", "you"),
-        "good" to listOf("morning", "night", "day"),
+        "how" to listOf("are", "is", "about"),
+        "good" to listOf("morning", "night", "idea"),
         "thank" to listOf("you", "god", "so"),
+        "i" to listOf("am", "will", "have"),
+        "im" to listOf("going", "good", "here"),
+        "i'm" to listOf("going", "good", "here"),
+        "you" to listOf("are", "can", "have"),
+        "we" to listOf("are", "can", "will"),
+        "they" to listOf("are", "will", "have"),
+        "it" to listOf("is", "was", "will"),
+        "this" to listOf("is", "was", "one"),
+        "that" to listOf("is", "was", "sounds"),
+        "please" to listOf("send", "let", "check"),
+        "can" to listOf("you", "we", "i"),
+        "will" to listOf("be", "do", "send"),
+        "what" to listOf("is", "are", "about"),
+        "where" to listOf("are", "is", "did"),
+        "when" to listOf("are", "is", "you"),
+        "are" to listOf("you", "we", "they"),
+        "is" to listOf("the", "it", "not"),
+        "the" to listOf("best", "new", "same"),
+        "in" to listOf("the", "my", "this"),
+        "on" to listOf("the", "my", "time"),
+        "to" to listOf("the", "be", "you"),
+        "for" to listOf("the", "you", "me"),
+        "my" to listOf("phone", "name", "friend"),
         "thanks" to listOf("a lot", "bro", "for"),
         "i" to listOf("am", "have", "will"),
         "please" to listOf("let", "send", "help"),
@@ -317,8 +347,26 @@ class FluxBoardImeService : InputMethodService() {
                     renderTopStrip(cachedTheme)
                 }
             },
-            onSlideLeft = { feedback(); deleteLastWord() },
-            onSlideRight = { feedback(); currentInputConnection?.commitText(" ", 1) },
+            onSlideLeft = {
+                dismissKeyPopup()
+                feedback()
+                if (activeLang == "avro" && avroBuffer.isNotEmpty()) {
+                    // Delete active composing Avro word immediately
+                    avroBuffer.clear()
+                    currentInputConnection?.setComposingText("", 1)
+                    renderTopStrip(cachedTheme)
+                } else {
+                    flushAvro()
+                    currentWord.clear()
+                    deleteLastWord()
+                    renderTopStrip(cachedTheme)
+                }
+            },
+            onSlideRight = {
+                dismissKeyPopup()
+                feedback()
+                handleKey("SPACE")
+            },
             isGestureActive = { FluxPrefs.isGestureTyping(this) && activePanel == "none" && !isSymbols && activeLang in listOf("en", "en_uk") },
             isSlideLeftActive = { !FluxPrefs.isGestureTyping(this) && FluxPrefs.isSlideLeftDelete(this) && activePanel == "none" },
             isSlideRightActive = { !FluxPrefs.isGestureTyping(this) && FluxPrefs.isSlideRightSpace(this) && activePanel == "none" },
@@ -339,17 +387,50 @@ class FluxBoardImeService : InputMethodService() {
         activePanel = "none"
         editToolsMode = false
         requestHighRefreshRate()
+        cachedVibOn = FluxPrefs.isVibrateOn(this)
+        cachedVibMs = FluxPrefs.getVibrateMs(this).toLong()
+        cachedSoundOn = FluxPrefs.isSoundOn(this)
+        cachedSoundStyle = FluxPrefs.getSoundStyle(this)
+        cachedSoundVol = FluxPrefs.getSoundVolPct(this) / 100f
         refreshCachesAsync()
         syncClipboardFromSystem()
         val varType = (info?.inputType ?: 0) and android.text.InputType.TYPE_MASK_VARIATION
         val imeAct = (info?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
-        isChatInputField = (varType == android.text.InputType.TYPE_TEXT_VARIATION_SHORT_MESSAGE || imeAct == EditorInfo.IME_ACTION_SEND)
+        val pkg = (info?.packageName ?: "").lowercase()
+        val isKnownChatPkg = listOf(
+            "whatsapp", "telegram", "orca", "messenger", "instagram", "snapchat",
+            "discord", "signal", "viber", "imo", "mms", "messaging", "messages",
+            "slack", "teams", "kakao", "line.android"
+        ).any { pkg.contains(it) }
+        val isSearchOrUrl = (imeAct == EditorInfo.IME_ACTION_SEARCH || imeAct == EditorInfo.IME_ACTION_GO ||
+            varType == android.text.InputType.TYPE_TEXT_VARIATION_URI ||
+            varType == android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
+        isChatInputField = !isSearchOrUrl && (
+            varType == android.text.InputType.TYPE_TEXT_VARIATION_SHORT_MESSAGE ||
+            imeAct == EditorInfo.IME_ACTION_SEND ||
+            isKnownChatPkg
+        )
         isPasswordField = (varType == android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD ||
             varType == android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
             varType == android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
             varType == android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD)
         isShifted = FluxPrefs.isAutoCap(this) && (activeLang == "en" || activeLang == "en_uk")
         if (::rootLayout.isInitialized) renderAll()
+    }
+
+    override fun onUpdateSelection(
+        oldSelStart: Int, oldSelEnd: Int,
+        newSelStart: Int, newSelEnd: Int,
+        candidatesStart: Int, candidatesEnd: Int
+    ) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        if (activePanel == "none" && activeLang in listOf("en", "en_uk") && !isSymbols && !delSelecting && !spaceCursorMode) {
+            val prev = currentWord.toString()
+            syncCurrentWordFromEditor()
+            if (prev != currentWord.toString()) {
+                renderTopStrip(cachedTheme)
+            }
+        }
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
@@ -363,6 +444,7 @@ class FluxBoardImeService : InputMethodService() {
         handler.removeCallbacks(delRunnable)
         handler.removeCallbacks(spaceCursorRunnable)
         handler.removeCallbacks(spaceLangRunnable)
+        if (voiceListening) stopVoiceTyping()
         super.onFinishInputView(finishingInput)
     }
 
@@ -377,6 +459,8 @@ class FluxBoardImeService : InputMethodService() {
     private var cachedSoundVol = 0.7f
     private var cachedPopupOn = true
     private var cachedClipSugg = true
+    private var cachedRecentClipText = ""
+    private var cachedClipShownTime = 0L
     private var cachedSuggStrip = true
     private var cachedWordSugg = true
     private var cachedNextWordSugg = true
@@ -492,7 +576,13 @@ class FluxBoardImeService : InputMethodService() {
     private fun syncClipboardFromSystem() {
         try {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val txt = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+            val clip = cm.primaryClip
+            val txt = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+            val cleanTxt = txt.trim()
+            if (cleanTxt.isNotEmpty() && cleanTxt != cachedRecentClipText) {
+                cachedRecentClipText = cleanTxt
+                cachedClipShownTime = System.currentTimeMillis()
+            }
             if (txt.isNotBlank()) FluxPrefs.pushClip(this, txt)
         } catch (_: Throwable) {}
     }
@@ -623,8 +713,17 @@ class FluxBoardImeService : InputMethodService() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
         }
 
-        val showNextWords = activePanel == "none" && currentWord.isEmpty() && lastCommittedWord.isNotEmpty() && FluxPrefs.isNextWordSuggOn(this) && (activeLang == "en" || activeLang == "en_uk")
-        val showSuggestions = activePanel == "none" && currentWord.isNotEmpty() && FluxPrefs.isWordSuggOn(this) && (activeLang == "en" || activeLang == "en_uk")
+        val stripBefore = if (activePanel == "none" && avroBuffer.isEmpty()) {
+            try { currentInputConnection?.getTextBeforeCursor(40, 0)?.toString() ?: "" } catch (_: Throwable) { "" }
+        } else {
+            ""
+        }
+        if (activePanel == "none" && activeLang in listOf("en", "en_uk") && !isSymbols) {
+            syncCurrentWordFromText(stripBefore)
+        }
+        val afterSentenceOrEmpty = isAtStartOrAfterSentenceEndFromText(stripBefore)
+        val showNextWords = activePanel == "none" && !afterSentenceOrEmpty && currentWord.isEmpty() && lastCommittedWord.isNotEmpty() && FluxPrefs.isNextWordSuggOn(this) && (activeLang == "en" || activeLang == "en_uk")
+        val showSuggestions = activePanel == "none" && !afterSentenceOrEmpty && currentWord.isNotEmpty() && FluxPrefs.isWordSuggOn(this) && (activeLang == "en" || activeLang == "en_uk")
         val showSymEmojiStrip = activePanel == "none" && isSymbols && FluxPrefs.isEmojiInSym(this)
         if (showSymEmojiStrip) {
             val classic = FluxPrefs.getEmojiFont(this) == "classic"
@@ -689,10 +788,11 @@ class FluxBoardImeService : InputMethodService() {
                 gravity = Gravity.CENTER_VERTICAL
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             }
+            val stripFg = FluxPrefs.stripIconColor(theme)
             for ((idx, sg) in suggs.withIndex()) {
                 if (idx > 0) {
                     sRow.addView(View(this).apply {
-                        setBackgroundColor(Color.parseColor(theme.keyBorder))
+                        setBackgroundColor(FluxPrefs.withAlpha(if (FluxPrefs.isDarkBg(theme.shellBg)) "#FFFFFF" else "#000000", 36))
                         layoutParams = LinearLayout.LayoutParams(dp(1), dp(18))
                     })
                 }
@@ -702,8 +802,13 @@ class FluxBoardImeService : InputMethodService() {
                     paint.isFakeBoldText = idx == 0
                     gravity = Gravity.CENTER
                     maxLines = 1
-                    setTextColor(Color.parseColor(if (idx == 0) theme.accent else theme.keyText))
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    setTextColor(if (idx == 0) Color.parseColor(theme.accent) else stripFg)
+                    if (idx == 0) {
+                        background = FluxPrefs.softRoundedBg(this@FluxBoardImeService, FluxPrefs.withAlpha(theme.accent, 28), 12f)
+                    }
+                    setPadding(dp(6), 0, dp(6), 0)
+                    layoutParams = LinearLayout.LayoutParams(0, dp(32), 1f).apply { marginStart = dp(2); marginEnd = dp(2) }
                     setOnClickListener {
                         feedback()
                         applySuggestion(sg)
@@ -712,7 +817,9 @@ class FluxBoardImeService : InputMethodService() {
             }
             midWrap.addView(sRow)
         } else if (showNextWords) {
-            val nexts = nextWordMap[lastCommittedWord.lowercase()].orEmpty()
+            val rawNexts = nextWordMap[lastCommittedWord.lowercase()].orEmpty()
+            val fallbackNexts = listOf("the", "to", "and", "is", "you")
+            val nexts = (rawNexts + fallbackNexts).distinct().take(3)
             if (nexts.isNotEmpty()) {
                 val nRow = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
@@ -722,7 +829,7 @@ class FluxBoardImeService : InputMethodService() {
                     if (idx > 0) nRow.addView(View(this).apply { setBackgroundColor(Color.parseColor(theme.keyBorder)); layoutParams = LinearLayout.LayoutParams(dp(1), dp(18)) })
                     nRow.addView(TextView(this).apply {
                         text = nw; textSize = 13.5f; gravity = Gravity.CENTER; maxLines = 1
-                        setTextColor(Color.parseColor(theme.keyText))
+                        setTextColor(FluxPrefs.stripIconColor(theme))
                         layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
                         setOnClickListener {
                             feedback()
@@ -734,7 +841,7 @@ class FluxBoardImeService : InputMethodService() {
                 }
                 midWrap.addView(nRow)
             }
-        } else if (activePanel == "none" && cachedClipSugg && cachedScreenshotUri != null) {
+        } else if (activePanel == "none" && cachedClipSugg && cachedScreenshotUri != null && afterSentenceOrEmpty) {
             val ssUri = cachedScreenshotUri!!
             val ssPill = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -752,6 +859,37 @@ class FluxBoardImeService : InputMethodService() {
             })
             midWrap.gravity = Gravity.CENTER
             midWrap.addView(ssPill)
+        } else if (activePanel == "none" && cachedClipSugg && afterSentenceOrEmpty && cachedRecentClipText.isNotEmpty() && (System.currentTimeMillis() - cachedClipShownTime < 180_000L)) {
+            val clipFull = cachedRecentClipText
+            val preview = if (clipFull.length > 20) clipFull.take(18) + "…" else clipFull
+            val cPill = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                background = FluxPrefs.roundedBg(this@FluxBoardImeService, theme.keyBg, 16f, theme.accent, 1.3f)
+                setPadding(dp(12), dp(5), dp(12), dp(5))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32))
+                setOnClickListener {
+                    feedback()
+                    flushAvro()
+                    currentInputConnection?.commitText(clipFull, 1)
+                    cachedRecentClipText = ""
+                    cachedClipShownTime = 0L
+                    renderTopStrip(FluxPrefs.getTheme(this@FluxBoardImeService))
+                }
+            }
+            cPill.addView(ImageView(this).apply {
+                setImageDrawable(FluxIcons.get(this@FluxBoardImeService, "clipboard", Color.parseColor(theme.accent)))
+                layoutParams = LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(6) }
+            })
+            cPill.addView(TextView(this).apply {
+                text = preview.replace("\n", " ")
+                textSize = 12.5f
+                paint.isFakeBoldText = true
+                maxLines = 1
+                setTextColor(Color.parseColor(theme.keyText))
+            })
+            midWrap.gravity = Gravity.CENTER
+            midWrap.addView(cPill)
         } else if (activePanel == "none" && isChatInputField && FluxPrefs.isGifSugg(this) && currentWord.isEmpty()) {
             val hintPill = TextView(this).apply {
                 text = "Sticker · Emoji"
@@ -793,7 +931,7 @@ class FluxBoardImeService : InputMethodService() {
                                 v.alpha = 0.85f
                                 true
                             }
-                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            MotionEvent.ACTION_UP -> {
                                 val dx = ev.rawX - dStartX
                                 val dy = ev.rawY - dStartY
                                 v.animate().translationX(0f).translationY(0f).alpha(1f).setDuration(140).start()
@@ -815,6 +953,10 @@ class FluxBoardImeService : InputMethodService() {
                                     FluxPrefs.setPinnedTools(this, list)
                                     feedback(); renderAll()
                                 }
+                                true
+                            }
+                            MotionEvent.ACTION_CANCEL -> {
+                                v.animate().translationX(0f).translationY(0f).alpha(1f).setDuration(120).start()
                                 true
                             }
                             else -> false
@@ -843,11 +985,12 @@ class FluxBoardImeService : InputMethodService() {
         topStrip.addView(midWrap)
 
         if (FluxPrefs.isVoiceOn(this)) {
-            topStrip.addView(lineBtn(theme, "mic", false) {
-                try {
-                    val imm = getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
-                    imm.showInputMethodPicker()
-                } catch (_: Throwable) {}
+            topStrip.addView(lineBtn(theme, "mic", activePanel == "voice") {
+                if (activePanel == "voice") {
+                    stopVoiceTyping()
+                } else {
+                    startVoiceTyping()
+                }
             })
         }
         topStrip.addView(lineBtn(theme, "hide", false) { requestHideSelf(0) })
@@ -927,6 +1070,7 @@ class FluxBoardImeService : InputMethodService() {
             "sticker" -> renderStickerPanel(theme)
             "theme" -> renderThemePanel(theme)
             "translate" -> renderTranslatePanel(theme)
+            "voice" -> renderVoicePanel(theme)
             "clipboard" -> renderClipboardPanel(theme)
             "textedit" -> renderTextEditPanel(theme)
             "gif" -> renderGifPanel(theme)
@@ -954,13 +1098,103 @@ class FluxBoardImeService : InputMethodService() {
             })
         }
 
+        if (editToolsMode) {
+            val colsWrap = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(dp(6), dp(2), dp(6), dp(4))
+                alpha = 0f
+                translationY = dp(6).toFloat()
+            }
+            val leftCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) }
+            }
+            val rightCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(4) }
+            }
+            val half = (unpinned.size + 1) / 2
+            for ((idx, tid) in unpinned.withIndex()) {
+                val pill = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = FluxPrefs.roundedBg(this@FluxBoardImeService, theme.keyBg, 22f, theme.accent, 1.25f)
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = dp(7)
+                    }
+                    setOnClickListener {
+                        val next = FluxPrefs.getPinnedTools(this@FluxBoardImeService)
+                        if (tid !in next) {
+                            next.add(tid)
+                            FluxPrefs.setPinnedTools(this@FluxBoardImeService, next)
+                            feedback()
+                            renderAll()
+                        }
+                    }
+                }
+                val icCol = Color.parseColor(theme.keyText)
+                pill.addView(ImageView(this).apply {
+                    setImageDrawable(FluxIcons.get(this@FluxBoardImeService, tid, icCol))
+                    layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(10) }
+                })
+                pill.addView(TextView(this).apply {
+                    text = FluxPrefs.toolLabel(tid)
+                    textSize = 13f
+                    paint.isFakeBoldText = true
+                    setTextColor(icCol)
+                    maxLines = 1
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                pill.addView(TextView(this).apply {
+                    text = "+"
+                    textSize = 16f
+                    paint.isFakeBoldText = true
+                    setTextColor(Color.parseColor(theme.accent))
+                })
+                // Fill top-to-bottom down Column 1, then top-to-bottom down Column 2!
+                if (idx < half) leftCol.addView(pill) else rightCol.addView(pill)
+            }
+            colsWrap.addView(leftCol)
+            colsWrap.addView(rightCol)
+            val sv = ScrollView(this).apply {
+                isVerticalScrollBarEnabled = false
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(164))
+            }
+            sv.addView(colsWrap)
+            panelContainer.addView(sv)
+            colsWrap.animate().alpha(1f).translationY(0f).setDuration(140L).start()
+
+            // Footer with Done button
+            val eFooter = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), dp(4), dp(10), dp(6))
+            }
+            eFooter.addView(TextView(this).apply {
+                text = "Tap + to add · Tap top icons to remove"
+                textSize = 11f
+                setTextColor(FluxPrefs.stripIconColor(theme))
+                alpha = 0.72f
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            val doneBtn = TextView(this).apply {
+                text = "Done"
+                textSize = 12f
+                paint.isFakeBoldText = true
+                setTextColor(Color.parseColor(theme.accentText))
+                background = FluxPrefs.roundedBg(this@FluxBoardImeService, theme.accent, 18f)
+                setPadding(dp(14), dp(6), dp(14), dp(6))
+                setOnClickListener { feedback(); editToolsMode = false; renderAll() }
+            }
+            eFooter.addView(doneBtn)
+            panelContainer.addView(eFooter)
+            return
+        }
+
         val grid = GridLayout(this).apply {
             columnCount = 2
             setPadding(dp(6), dp(4), dp(6), dp(4))
-            layoutTransition = android.animation.LayoutTransition().apply {
-                enableTransitionType(android.animation.LayoutTransition.CHANGING)
-                setDuration(170L)
-            }
         }
         for (tid in pageItems) {
             val isAct = (tid == "onehanded" && FluxPrefs.getOneHanded(this) != "none") || (tid == "floating" && FluxPrefs.isFloating(this))
@@ -1032,9 +1266,61 @@ class FluxBoardImeService : InputMethodService() {
                     }
                 }
             } else {
-                pill.setOnClickListener { feedback(); runTool(tid) }
+                var tsx = 0f
+                var tsy = 0f
+                var swiped = false
+                pill.setOnTouchListener { v, ev ->
+                    when (ev.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            tsx = ev.rawX; tsy = ev.rawY; swiped = false
+                            v.animate().scaleX(0.96f).scaleY(0.96f).setDuration(45).start()
+                            true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            val dx = ev.rawX - tsx
+                            val dy = ev.rawY - tsy
+                            if (abs(dx) > dp(24) && abs(dx) > abs(dy) * 1.2f) {
+                                swiped = true
+                                v.animate().scaleX(1f).scaleY(1f).setDuration(45).start()
+                            }
+                            true
+                        }
+                        MotionEvent.ACTION_UP -> {
+                            v.animate().scaleX(1f).scaleY(1f).setDuration(45).start()
+                            val dx = ev.rawX - tsx
+                            if (swiped) {
+                                if (dx < -dp(36) && toolsPage < pageCount - 1) {
+                                    cursorTickHaptic(); toolsPage++; renderAll()
+                                } else if (dx > dp(36) && toolsPage > 0) {
+                                    cursorTickHaptic(); toolsPage--; renderAll()
+                                }
+                            } else {
+                                feedback(); runTool(tid)
+                            }
+                            true
+                        }
+                        MotionEvent.ACTION_CANCEL -> {
+                            v.animate().scaleX(1f).scaleY(1f).setDuration(45).start()
+                            true
+                        }
+                        else -> false
+                    }
+                }
             }
             grid.addView(pill)
+        }
+        var gsx = 0f
+        grid.setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { gsx = ev.rawX; true }
+                MotionEvent.ACTION_UP -> {
+                    val dx = ev.rawX - gsx
+                    if (dx < -dp(36) && toolsPage < pageCount - 1) { cursorTickHaptic(); toolsPage++; renderAll() }
+                    else if (dx > dp(36) && toolsPage > 0) { cursorTickHaptic(); toolsPage--; renderAll() }
+                    true
+                }
+                else -> false
+            }
         }
         panelContainer.addView(grid)
 
@@ -1420,7 +1706,7 @@ class FluxBoardImeService : InputMethodService() {
                     feedback()
                     FluxPrefs.prefs(this@FluxBoardImeService).edit()
                         .putString(FluxPrefs.KEY_THEME, t.id)
-                        .putInt(FluxPrefs.KEY_RADIUS, t.radiusDp.toInt())
+                        .putInt(FluxPrefs.KEY_RADIUS, -1)
                         .apply()
                     renderAll()
                 }
@@ -1446,6 +1732,147 @@ class FluxBoardImeService : InputMethodService() {
         }
         hs.addView(row)
         panelContainer.addView(hs)
+    }
+
+    private fun startVoiceTyping() {
+        flushAvro()
+        val hasMic = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+            checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!hasMic) {
+            try {
+                startActivity(Intent(this, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    putExtra("request_mic", true)
+                })
+            } catch (_: Throwable) {}
+            return
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            try {
+                val imm = getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+                imm.showInputMethodPicker()
+            } catch (_: Throwable) {}
+            return
+        }
+        try {
+            speechRecognizer?.destroy()
+            val sr = SpeechRecognizer.createSpeechRecognizer(this)
+            speechRecognizer = sr
+            val langTag = when (activeLang) {
+                "avro", "probhat", "jatiyo" -> "bn-BD"
+                "en_uk" -> "en-GB"
+                else -> "en-US"
+            }
+            voicePartial = ""
+            voiceStatus = "Listening (${if (langTag.startsWith("bn")) "বাংলা" else "English"})..."
+            voiceListening = true
+            activePanel = "voice"
+            renderAll()
+
+            sr.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    voiceStatus = "Speak now..."
+                    if (activePanel == "voice") renderVoicePanel(FluxPrefs.getTheme(this@FluxBoardImeService))
+                }
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {
+                    voiceStatus = "Processing..."
+                    if (activePanel == "voice") renderVoicePanel(FluxPrefs.getTheme(this@FluxBoardImeService))
+                }
+                override fun onError(error: Int) {
+                    voiceListening = false
+                    voiceStatus = when (error) {
+                        SpeechRecognizer.ERROR_NO_MATCH -> "Didn't catch that — tap mic to retry"
+                        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Network required for voice typing"
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Allow Microphone permission in app"
+                        else -> "Tap mic to try again"
+                    }
+                    if (activePanel == "voice") renderVoicePanel(FluxPrefs.getTheme(this@FluxBoardImeService))
+                }
+                override fun onResults(results: Bundle?) {
+                    val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    val spoken = matches?.firstOrNull()?.trim().orEmpty()
+                    if (spoken.isNotEmpty()) {
+                        currentInputConnection?.commitText("$spoken ", 1)
+                        lastCommittedWord = spoken.substringAfterLast(' ')
+                    }
+                    stopVoiceTyping()
+                }
+                override fun onPartialResults(partialResults: Bundle?) {
+                    val pText = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
+                    if (pText.isNotEmpty()) {
+                        voicePartial = pText
+                        if (activePanel == "voice") renderVoicePanel(FluxPrefs.getTheme(this@FluxBoardImeService))
+                    }
+                }
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            }
+            sr.startListening(intent)
+        } catch (_: Throwable) {
+            stopVoiceTyping()
+        }
+    }
+
+    private fun stopVoiceTyping() {
+        voiceListening = false
+        try { speechRecognizer?.stopListening() } catch (_: Throwable) {}
+        try { speechRecognizer?.destroy() } catch (_: Throwable) {}
+        speechRecognizer = null
+        if (activePanel == "voice") {
+            activePanel = "none"
+            renderAll()
+        }
+    }
+
+    private fun renderVoicePanel(theme: FluxTheme) {
+        panelContainer.removeAllViews()
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = FluxPrefs.roundedBg(this@FluxBoardImeService, theme.keyBg, 16f, theme.accent, 1.4f)
+            setPadding(dp(12), dp(10), dp(10), dp(10))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                setMargins(dp(6), dp(4), dp(6), dp(6))
+            }
+        }
+        card.addView(ImageView(this).apply {
+            setImageDrawable(FluxIcons.get(this@FluxBoardImeService, "mic", Color.parseColor(theme.accentText)))
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = FluxPrefs.roundedBg(this@FluxBoardImeService, theme.accent, 99f)
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(10) }
+            setOnClickListener {
+                feedback()
+                if (voiceListening) stopVoiceTyping() else startVoiceTyping()
+            }
+        })
+        card.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            addView(TextView(this@FluxBoardImeService).apply {
+                text = if (voicePartial.isNotEmpty()) voicePartial else voiceStatus
+                textSize = 13.5f
+                paint.isFakeBoldText = voicePartial.isNotEmpty()
+                maxLines = 2
+                setTextColor(Color.parseColor(if (voicePartial.isNotEmpty()) theme.keyText else theme.keySub))
+            })
+        })
+        card.addView(TextView(this).apply {
+            text = "✕"
+            textSize = 15f
+            setTextColor(Color.parseColor(theme.keySub))
+            setPadding(dp(10), dp(6), dp(6), dp(6))
+            setOnClickListener { feedback(); stopVoiceTyping() }
+        })
+        panelContainer.addView(card)
     }
 
     private fun renderTranslatePanel(theme: FluxTheme) {
@@ -1867,7 +2294,7 @@ class FluxBoardImeService : InputMethodService() {
         val radius = FluxPrefs.getKeyRadiusDp(this)
         val borders = FluxPrefs.hasKeyBorders(this)
         val shadow = FluxPrefs.hasKeyShadow(this)
-        val tf = FluxPrefs.getTypeface(this)
+        val tf = FluxPrefs.getTypefaceForLang(this, activeLang in listOf("avro", "probhat", "jatiyo"))
         val gap = dp(2)
 
         if ((FluxPrefs.showNumberRow(this) || (isPasswordField && FluxPrefs.showNumRowPw(this))) && !isSymbols) {
@@ -2067,13 +2494,70 @@ class FluxBoardImeService : InputMethodService() {
                         if (hintSym != null) {
                             var startY = 0f
                             var triggered = false
+                            var accentOpened = false
+                            var accPop: PopupWindow? = null
+                            val accItems = mutableListOf<Pair<TextView, String>>()
+                            var accIdx = -1
                             val accList = if (!isSymbols && activeLang in listOf("en", "en_uk")) accentMap[k.lowercase()] else null
+
+                            fun setAccHighlight(newIdx: Int) {
+                                if (newIdx == accIdx) return
+                                if (accIdx in accItems.indices) {
+                                    val (pv, _) = accItems[accIdx]
+                                    pv.background = null
+                                    pv.setTextColor(Color.parseColor(theme.keyText))
+                                    pv.paint.isFakeBoldText = false
+                                }
+                                accIdx = newIdx
+                                if (accIdx in accItems.indices) {
+                                    val (nv, _) = accItems[accIdx]
+                                    nv.background = FluxPrefs.roundedBg(this@FluxBoardImeService, theme.accent, 99f)
+                                    nv.setTextColor(Color.parseColor(theme.accentText))
+                                    nv.paint.isFakeBoldText = true
+                                    cursorTickHaptic()
+                                }
+                            }
+
                             val lpHold = Runnable {
                                 if (!triggered) {
                                     if (FluxPrefs.isAccentsOn(this@FluxBoardImeService) && accList != null) {
                                         triggered = true
-                                        feedback()
-                                        showAccentPopup(this, accList, theme)
+                                        accentOpened = true
+                                        this.parent?.requestDisallowInterceptTouchEvent(true)
+                                        dismissKeyPopup()
+                                        accItems.clear()
+                                        accIdx = -1
+                                        val row = LinearLayout(this@FluxBoardImeService).apply {
+                                            orientation = LinearLayout.HORIZONTAL
+                                            gravity = Gravity.CENTER
+                                            background = FluxPrefs.roundedBg(this@FluxBoardImeService, theme.keyBg, 24f, theme.keyBorder)
+                                            setPadding(dp(8), dp(6), dp(8), dp(6))
+                                            elevation = dp(10).toFloat()
+                                        }
+                                        val upper = isShifted || isCapsLock
+                                        for (ch in accList) {
+                                            val disp = if (upper) ch.uppercase() else ch
+                                            val tv = TextView(this@FluxBoardImeService).apply {
+                                                text = disp
+                                                textSize = 17f
+                                                gravity = Gravity.CENTER
+                                                setTextColor(Color.parseColor(theme.keyText))
+                                                layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { setMargins(dp(2), 0, dp(2), 0) }
+                                            }
+                                            accItems.add(tv to disp)
+                                            row.addView(tv)
+                                        }
+                                        val p = PopupWindow(row, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, false).apply {
+                                            isTouchable = false
+                                            isOutsideTouchable = false
+                                        }
+                                        accPop = p
+                                        try {
+                                            val estW = accList.size * dp(40) + dp(16)
+                                            p.showAsDropDown(this, (this.width - estW) / 2, -(this.height + dp(56)))
+                                            keyPopup = p
+                                            setAccHighlight(0)
+                                        } catch (_: Throwable) {}
                                     } else if (FluxPrefs.isTouchHoldSym(this@FluxBoardImeService)) {
                                         triggered = true
                                         feedback()
@@ -2082,17 +2566,44 @@ class FluxBoardImeService : InputMethodService() {
                                     }
                                 }
                             }
-                            setOnTouchListener { _, ev ->
-                                when (ev.action) {
+                            setOnTouchListener { v, ev ->
+                                when (ev.actionMasked) {
                                     MotionEvent.ACTION_DOWN -> {
                                         startY = ev.rawY
                                         triggered = false
+                                        accentOpened = false
+                                        v.animate().scaleX(0.95f).scaleY(0.95f).setDuration(28).start()
+                                        feedback()
+                                        showKeyPopup(this, label, theme)
                                         if (FluxPrefs.isTouchHoldSym(this@FluxBoardImeService) || (FluxPrefs.isAccentsOn(this@FluxBoardImeService) && accList != null)) {
-                                            handler.postDelayed(lpHold, FluxPrefs.getLpDurationMs(this@FluxBoardImeService).toLong())
+                                            handler.postDelayed(lpHold, FluxPrefs.getLpDurationMs(this@FluxBoardImeService).toLong().coerceIn(220L, 650L))
                                         }
                                         true
                                     }
                                     MotionEvent.ACTION_MOVE -> {
+                                        if (accentOpened && accItems.isNotEmpty()) {
+                                            val rx = ev.rawX
+                                            val ry = ev.rawY
+                                            val loc = IntArray(2)
+                                            var bestIdx = -1
+                                            var bestDist = Float.MAX_VALUE
+                                            for ((idx, pair) in accItems.withIndex()) {
+                                                val tv = pair.first
+                                                tv.getLocationOnScreen(loc)
+                                                val pad = dp(6)
+                                                if (rx >= loc[0] - pad && rx <= loc[0] + tv.width + pad &&
+                                                    ry >= loc[1] - pad && ry <= loc[1] + tv.height + pad) {
+                                                    bestIdx = idx
+                                                    break
+                                                }
+                                                val cx = loc[0] + tv.width / 2f
+                                                val cy = loc[1] + tv.height / 2f
+                                                val d = Math.hypot((rx - cx).toDouble(), (ry - cy).toDouble()).toFloat()
+                                                if (d < bestDist) { bestDist = d; bestIdx = idx }
+                                            }
+                                            if (bestIdx >= 0) setAccHighlight(bestIdx)
+                                            return@setOnTouchListener true
+                                        }
                                         if (!triggered && FluxPrefs.isFlickSym(this@FluxBoardImeService)) {
                                             val sensDp = when (FluxPrefs.getFlickSens(this@FluxBoardImeService)) {
                                                 "low" -> 48
@@ -2111,25 +2622,59 @@ class FluxBoardImeService : InputMethodService() {
                                     }
                                     MotionEvent.ACTION_UP -> {
                                         handler.removeCallbacks(lpHold)
-                                        if (!triggered) {
-                                            feedback()
-                                            showKeyPopup(this, label, theme)
+                                        v.animate().scaleX(1f).scaleY(1f).setDuration(45).start()
+                                        v.parent?.requestDisallowInterceptTouchEvent(false)
+                                        if (accentOpened) {
+                                            val chosen = accItems.getOrNull(accIdx)?.second
+                                            try { accPop?.dismiss() } catch (_: Throwable) {}
+                                            accPop = null
+                                            accentOpened = false
+                                            if (chosen != null) {
+                                                feedback()
+                                                flushAvro()
+                                                currentInputConnection?.commitText(chosen, 1)
+                                                currentWord.append(chosen)
+                                                if (isShifted && !isCapsLock) { isShifted = false; renderKeys(FluxPrefs.getTheme(this@FluxBoardImeService)) }
+                                            }
+                                        } else if (!triggered) {
                                             handleKey(k)
                                         }
                                         true
                                     }
                                     MotionEvent.ACTION_CANCEL -> {
                                         handler.removeCallbacks(lpHold)
+                                        v.animate().scaleX(1f).scaleY(1f).setDuration(45).start()
+                                        v.parent?.requestDisallowInterceptTouchEvent(false)
+                                        if (accentOpened) {
+                                            try { accPop?.dismiss() } catch (_: Throwable) {}
+                                            accPop = null
+                                            accentOpened = false
+                                        }
                                         true
                                     }
                                     else -> false
                                 }
                             }
                         } else {
-                            setOnClickListener {
-                                feedback()
-                                if (!isSpecial) showKeyPopup(this, label, theme)
-                                handleKey(k)
+                            setOnTouchListener { v, ev ->
+                                when (ev.actionMasked) {
+                                    MotionEvent.ACTION_DOWN -> {
+                                        v.animate().scaleX(0.95f).scaleY(0.95f).setDuration(28).start()
+                                        feedback()
+                                        if (!isSpecial) showKeyPopup(this, label, theme)
+                                        true
+                                    }
+                                    MotionEvent.ACTION_UP -> {
+                                        v.animate().scaleX(1f).scaleY(1f).setDuration(45).start()
+                                        handleKey(k)
+                                        true
+                                    }
+                                    MotionEvent.ACTION_CANCEL -> {
+                                        v.animate().scaleX(1f).scaleY(1f).setDuration(45).start()
+                                        true
+                                    }
+                                    else -> false
+                                }
                             }
                         }
                     }
@@ -2238,7 +2783,7 @@ class FluxBoardImeService : InputMethodService() {
         commaView.paint.isFakeBoldText = true
         commaView.includeFontPadding = false
         commaView.setPadding(0, 0, 0, dp(4))
-        commaView.setOnLongClickListener { feedback(); showCommaActionPopup(commaView, theme); true }
+        attachCommaDragPopup(commaView, commaChar, theme)
 
         // Spacebar: tap = space, hold 260ms + slide = cursor control, hold 680ms without moving = language popup
         val spaceTv = TextView(this).apply {
@@ -2311,7 +2856,7 @@ class FluxBoardImeService : InputMethodService() {
 
         val dotChar = if (activeLang == "en" || activeLang == "en_uk" || isSymbols) "." else "।"
         val dotView = addBottom(dotChar, 0.9f, theme.specialBg, theme.specialText, { handleKey(dotChar) })
-        dotView.setOnLongClickListener { feedback(); showPunctPopup(dotView, theme); true }
+        attachPunctDragPopup(dotView, dotChar, theme)
         addBottom("↵", 1.4f, theme.accent, theme.accentText, { handleKey("ENTER") }, if (FluxPrefs.isEmojiOnEnter(this) && isChatInputField) { { activePanel = "emoji"; renderAll() } } else null)
 
         rowsContainer.addView(bot)
@@ -2342,14 +2887,17 @@ class FluxBoardImeService : InputMethodService() {
     private val popDismissRunnable = Runnable { dismissKeyPopup() }
 
     private fun showKeyPopup(anchor: View, label: String, theme: FluxTheme) {
-        if (!cachedPopupOn) return
+        val popOn = FluxPrefs.isPopupOn(this)
+        cachedPopupOn = popOn
+        if (!popOn) return
         handler.removeCallbacks(popDismissRunnable)
         val style = FluxPrefs.getPopupStyle(this)
         val rad = when (style) {
             "square" -> 4f
-            "fluid", "burst" -> 24f
-            else -> 14f
+            "fluid", "burst" -> 26f
+            else -> 16f
         }
+        val isBn = activeLang in listOf("avro", "probhat", "jatiyo")
         val tv = popupTv ?: TextView(this).apply {
             textSize = 22f
             paint.isFakeBoldText = true
@@ -2357,9 +2905,17 @@ class FluxBoardImeService : InputMethodService() {
             setPadding(dp(10), dp(4), dp(10), dp(4))
             popupTv = this
         }
+        tv.animate().cancel()
         tv.text = label
+        tv.typeface = FluxPrefs.getTypefaceForLang(this, isBn)
         tv.setTextColor(Color.parseColor(theme.accentText))
         tv.background = FluxPrefs.roundedBg(this, theme.accent, rad)
+        tv.pivotX = dp(24).toFloat()
+        tv.pivotY = dp(48).toFloat()
+        tv.translationY = 0f
+        tv.alpha = 1f
+        tv.scaleX = 1f
+        tv.scaleY = 1f
 
         val pop = keyPopup ?: PopupWindow(tv, dp(48), dp(48), false).apply {
             isTouchable = false
@@ -2368,8 +2924,305 @@ class FluxBoardImeService : InputMethodService() {
         try {
             if (pop.isShowing) pop.dismiss()
             pop.showAsDropDown(anchor, (anchor.width - dp(48)) / 2, -(anchor.height + dp(52)))
-            handler.postDelayed(popDismissRunnable, 110)
+            when (style) {
+                "square" -> {
+                    tv.scaleX = 0.82f; tv.scaleY = 0.82f; tv.alpha = 0.7f
+                    tv.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(60L).start()
+                }
+                "fluid" -> {
+                    tv.scaleX = 0.65f; tv.scaleY = 0.65f; tv.translationY = dp(10).toFloat()
+                    tv.animate().scaleX(1f).scaleY(1f).translationY(0f).setDuration(150L)
+                        .setInterpolator(android.view.animation.OvershootInterpolator(2.6f)).start()
+                }
+                "burst" -> {
+                    tv.scaleX = 0.58f; tv.scaleY = 0.58f; tv.alpha = 0.65f
+                    tv.animate().scaleX(1.18f).scaleY(1.18f).alpha(1f).setDuration(90L)
+                        .withEndAction {
+                            tv.animate().scaleX(1f).scaleY(1f).setDuration(80L).start()
+                        }.start()
+                }
+                else -> {
+                    tv.scaleX = 0.72f; tv.scaleY = 0.72f; tv.translationY = dp(6).toFloat()
+                    tv.animate().scaleX(1f).scaleY(1f).translationY(0f).setDuration(90L)
+                        .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+                }
+            }
+            handler.postDelayed(popDismissRunnable, if (style == "fluid" || style == "burst") 210L else 145L)
         } catch (_: Throwable) {}
+    }
+
+    private fun attachPunctDragPopup(anchor: View, tapChar: String, theme: FluxTheme) {
+        val rows = listOf(
+            listOf("&", "%", "+", "\"", "-", ":", "'", "@"),
+            listOf(";", "/", "(", ")", "#", "!", ",", "?")
+        )
+        var opened = false
+        var pop: PopupWindow? = null
+        val itemViews = mutableListOf<Pair<TextView, String>>()
+        var activeIdx = -1
+
+        fun setHighlight(newIdx: Int) {
+            if (newIdx == activeIdx) return
+            if (activeIdx in itemViews.indices) {
+                val (pv, _) = itemViews[activeIdx]
+                pv.background = null
+                pv.setTextColor(Color.parseColor(theme.keyText))
+                pv.paint.isFakeBoldText = false
+            }
+            activeIdx = newIdx
+            if (activeIdx in itemViews.indices) {
+                val (nv, _) = itemViews[activeIdx]
+                nv.background = FluxPrefs.roundedBg(this@FluxBoardImeService, theme.accent, 99f)
+                nv.setTextColor(Color.parseColor(theme.accentText))
+                nv.paint.isFakeBoldText = true
+                cursorTickHaptic()
+            }
+        }
+
+        val openRun = Runnable {
+            opened = true
+            dismissKeyPopup()
+            itemViews.clear()
+            activeIdx = -1
+            val box = LinearLayout(this@FluxBoardImeService).apply {
+                orientation = LinearLayout.VERTICAL
+                background = FluxPrefs.roundedBg(this@FluxBoardImeService, theme.keyBg, 22f, theme.keyBorder)
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                elevation = dp(10).toFloat()
+            }
+            for (r in rows) {
+                val rl = LinearLayout(this@FluxBoardImeService).apply {
+                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
+                }
+                for (sym in r) {
+                    val tv = TextView(this@FluxBoardImeService).apply {
+                        text = sym
+                        textSize = 16.5f
+                        gravity = Gravity.CENTER
+                        setTextColor(Color.parseColor(theme.keyText))
+                        layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) }
+                    }
+                    itemViews.add(tv to sym)
+                    rl.addView(tv)
+                }
+                box.addView(rl)
+            }
+            val p = PopupWindow(box, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, false).apply {
+                isTouchable = false
+                isOutsideTouchable = false
+            }
+            pop = p
+            try {
+                p.showAsDropDown(anchor, -dp(240), -(anchor.height + dp(96)))
+                keyPopup = p
+                val commaIdx = itemViews.indexOfFirst { it.second == "," }
+                if (commaIdx >= 0) setHighlight(commaIdx)
+            } catch (_: Throwable) {}
+        }
+
+        anchor.setOnTouchListener { v, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    opened = false
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                    v.animate().scaleX(0.95f).scaleY(0.95f).setDuration(28).start()
+                    feedback()
+                    handler.postDelayed(openRun, FluxPrefs.getLpDurationMs(this@FluxBoardImeService).toLong().coerceIn(220L, 480L))
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (opened && itemViews.isNotEmpty()) {
+                        val rx = ev.rawX
+                        val ry = ev.rawY
+                        val loc = IntArray(2)
+                        var bestIdx = -1
+                        var bestDist = Float.MAX_VALUE
+                        for ((idx, pair) in itemViews.withIndex()) {
+                            val tv = pair.first
+                            tv.getLocationOnScreen(loc)
+                            val pad = dp(6)
+                            if (rx >= loc[0] - pad && rx <= loc[0] + tv.width + pad &&
+                                ry >= loc[1] - pad && ry <= loc[1] + tv.height + pad) {
+                                bestIdx = idx
+                                break
+                            }
+                            val cx = loc[0] + tv.width / 2f
+                            val cy = loc[1] + tv.height / 2f
+                            val d = Math.hypot((rx - cx).toDouble(), (ry - cy).toDouble()).toFloat()
+                            if (d < bestDist) { bestDist = d; bestIdx = idx }
+                        }
+                        if (bestIdx >= 0) setHighlight(bestIdx)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    handler.removeCallbacks(openRun)
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(45).start()
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                    if (opened) {
+                        val chosen = itemViews.getOrNull(activeIdx)?.second
+                        try { pop?.dismiss() } catch (_: Throwable) {}
+                        pop = null
+                        opened = false
+                        if (chosen != null) {
+                            feedback()
+                            flushAvro()
+                            currentInputConnection?.commitText(chosen, 1)
+                            if (cachedAutoSpace && chosen in listOf(",", ";", ":", "!", "?")) {
+                                currentInputConnection?.commitText(" ", 1)
+                            }
+                        }
+                    } else {
+                        handleKey(tapChar)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    handler.removeCallbacks(openRun)
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(45).start()
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                    if (opened) {
+                        try { pop?.dismiss() } catch (_: Throwable) {}
+                        pop = null
+                        opened = false
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun attachCommaDragPopup(anchor: View, tapChar: String, theme: FluxTheme) {
+        var opened = false
+        var pop: PopupWindow? = null
+        val itemViews = mutableListOf<Triple<ImageView, String, () -> Unit>>()
+        var activeIdx = -1
+
+        fun setHighlight(newIdx: Int) {
+            if (newIdx == activeIdx) return
+            if (activeIdx in itemViews.indices) {
+                val (pv, ico, _) = itemViews[activeIdx]
+                pv.background = null
+                pv.setImageDrawable(FluxIcons.get(this@FluxBoardImeService, ico, Color.parseColor(theme.keyText)))
+            }
+            activeIdx = newIdx
+            if (activeIdx in itemViews.indices) {
+                val (nv, ico, _) = itemViews[activeIdx]
+                nv.background = FluxPrefs.roundedBg(this@FluxBoardImeService, theme.accent, 99f)
+                nv.setImageDrawable(FluxIcons.get(this@FluxBoardImeService, ico, Color.parseColor(theme.accentText)))
+                cursorTickHaptic()
+            }
+        }
+
+        val openRun = Runnable {
+            opened = true
+            dismissKeyPopup()
+            itemViews.clear()
+            activeIdx = -1
+            val row = LinearLayout(this@FluxBoardImeService).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                background = FluxPrefs.roundedBg(this@FluxBoardImeService, theme.keyBg, 26f, theme.keyBorder)
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+                elevation = dp(10).toFloat()
+            }
+            val actions = listOf(
+                "onehanded" to {
+                    val cur = FluxPrefs.getOneHanded(this@FluxBoardImeService)
+                    FluxPrefs.prefs(this@FluxBoardImeService).edit().putString(FluxPrefs.KEY_ONE_HANDED, if (cur == "none") "right" else "none").apply()
+                    renderAll()
+                },
+                "emoji" to { activePanel = "emoji"; renderAll() },
+                "settings" to {
+                    startActivity(Intent(this@FluxBoardImeService, MainActivity::class.java).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
+                }
+            )
+            for ((ico, act) in actions) {
+                val iv = ImageView(this@FluxBoardImeService).apply {
+                    setImageDrawable(FluxIcons.get(this@FluxBoardImeService, ico, Color.parseColor(theme.keyText)))
+                    setPadding(dp(9), dp(9), dp(9), dp(9))
+                    layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginStart = dp(4); marginEnd = dp(4) }
+                }
+                itemViews.add(Triple(iv, ico, act))
+                row.addView(iv)
+            }
+            val p = PopupWindow(row, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, false).apply {
+                isTouchable = false
+                isOutsideTouchable = false
+            }
+            pop = p
+            try {
+                p.showAsDropDown(anchor, -dp(24), -(anchor.height + dp(60)))
+                keyPopup = p
+                setHighlight(1) // Default highlight: Emoji (middle icon)
+            } catch (_: Throwable) {}
+        }
+
+        anchor.setOnTouchListener { v, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    opened = false
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                    v.animate().scaleX(0.95f).scaleY(0.95f).setDuration(28).start()
+                    feedback()
+                    handler.postDelayed(openRun, FluxPrefs.getLpDurationMs(this@FluxBoardImeService).toLong().coerceIn(220L, 480L))
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (opened && itemViews.isNotEmpty()) {
+                        val rx = ev.rawX
+                        val ry = ev.rawY
+                        val loc = IntArray(2)
+                        var bestIdx = -1
+                        var bestDist = Float.MAX_VALUE
+                        for ((idx, t) in itemViews.withIndex()) {
+                            val iv = t.first
+                            iv.getLocationOnScreen(loc)
+                            val pad = dp(8)
+                            if (rx >= loc[0] - pad && rx <= loc[0] + iv.width + pad &&
+                                ry >= loc[1] - pad && ry <= loc[1] + iv.height + pad) {
+                                bestIdx = idx
+                                break
+                            }
+                            val cx = loc[0] + iv.width / 2f
+                            val cy = loc[1] + iv.height / 2f
+                            val d = Math.hypot((rx - cx).toDouble(), (ry - cy).toDouble()).toFloat()
+                            if (d < bestDist) { bestDist = d; bestIdx = idx }
+                        }
+                        if (bestIdx >= 0) setHighlight(bestIdx)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    handler.removeCallbacks(openRun)
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(45).start()
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                    if (opened) {
+                        val chosenAct = itemViews.getOrNull(activeIdx)?.third
+                        try { pop?.dismiss() } catch (_: Throwable) {}
+                        pop = null
+                        opened = false
+                        if (chosenAct != null) { feedback(); chosenAct() }
+                    } else {
+                        handleKey(tapChar)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    handler.removeCallbacks(openRun)
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(45).start()
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                    if (opened) {
+                        try { pop?.dismiss() } catch (_: Throwable) {}
+                        pop = null
+                        opened = false
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
     }
 
     private fun showPunctPopup(anchor: View, theme: FluxTheme) {
@@ -2522,36 +3375,68 @@ class FluxBoardImeService : InputMethodService() {
                     ic.deleteSurroundingText(currentWord.length, 0)
                     ic.commitText(scHit.second + " ", 1)
                     currentWord.clear()
-                    renderTopStrip(FluxPrefs.getTheme(this))
+                    renderTopStrip(cachedTheme)
                     lastSpaceTime = System.currentTimeMillis()
                     return
                 }
                 if (typed.isNotEmpty()) {
-                    var finalWord = typed
-                    if (FluxPrefs.isAutoCorrect(this)) {
+                    val rawWord = currentWord.toString()
+                    var finalWord = rawWord
+                    var replaced = false
+                    if (FluxPrefs.isAutoCorrect(this) && activeLang in listOf("en", "en_uk")) {
                         val fix = autoCorrectMap[typed]
                         if (fix != null) {
-                            ic.deleteSurroundingText(currentWord.length, 0)
-                            ic.commitText(fix, 1)
-                            finalWord = fix
+                            val casedFix = if (rawWord.firstOrNull()?.isUpperCase() == true) {
+                                fix.replaceFirstChar { it.uppercase() }
+                            } else {
+                                fix
+                            }
+                            ic.deleteSurroundingText(rawWord.length, 0)
+                            ic.commitText(casedFix, 1)
+                            finalWord = casedFix
+                            replaced = true
                         }
-                    } else if (FluxPrefs.isGrammarCheck(this) && typed == "i") {
-                        ic.deleteSurroundingText(1, 0)
-                        ic.commitText("I", 1)
-                        finalWord = "I"
+                    }
+                    if (!replaced && FluxPrefs.isGrammarCheck(this) && activeLang in listOf("en", "en_uk")) {
+                        if (typed == "i") {
+                            ic.deleteSurroundingText(1, 0)
+                            ic.commitText("I", 1)
+                            finalWord = "I"
+                        } else if (typed == "im") {
+                            ic.deleteSurroundingText(2, 0)
+                            ic.commitText("I'm", 1)
+                            finalWord = "I'm"
+                        } else if (typed == "ive") {
+                            ic.deleteSurroundingText(3, 0)
+                            ic.commitText("I've", 1)
+                            finalWord = "I've"
+                        } else if (typed == "id" && lastCommittedWord.lowercase() in listOf("yes", "no", "well", "and", "but", "think")) {
+                            ic.deleteSurroundingText(2, 0)
+                            ic.commitText("I'd", 1)
+                            finalWord = "I'd"
+                        }
                     }
                     lastCommittedWord = finalWord
                 }
                 currentWord.clear()
                 renderTopStrip(FluxPrefs.getTheme(this))
                 val now = System.currentTimeMillis()
-                if (FluxPrefs.isDoubleSpacePeriod(this) && now - lastSpaceTime < 320) {
+                if (FluxPrefs.isDoubleSpacePeriod(this) && now - lastSpaceTime < 340) {
                     ic.deleteSurroundingText(1, 0)
                     ic.commitText(". ", 1)
                     lastSpaceTime = 0L
+                    if (FluxPrefs.isAutoCap(this) && activeLang in listOf("en", "en_uk") && !isCapsLock) {
+                        isShifted = true
+                        renderKeys(FluxPrefs.getTheme(this))
+                    }
                 } else {
                     ic.commitText(" ", 1)
                     lastSpaceTime = now
+                    // Re-check sentence boundary (e.g., after "." or "!" or "?")
+                    if (FluxPrefs.isAutoCap(this) && activeLang in listOf("en", "en_uk") && !isCapsLock && shouldAutoCapNow(ic)) {
+                        isShifted = true
+                        renderKeys(FluxPrefs.getTheme(this))
+                    }
                 }
             }
             "ENTER" -> {
@@ -2563,6 +3448,12 @@ class FluxBoardImeService : InputMethodService() {
                 } else {
                     ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
                     ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+                    currentWord.clear()
+                    lastCommittedWord = ""
+                    if (FluxPrefs.isAutoCap(this) && activeLang in listOf("en", "en_uk") && !isCapsLock) {
+                        isShifted = true
+                        renderKeys(FluxPrefs.getTheme(this))
+                    }
                 }
             }
             else -> {
@@ -2577,22 +3468,89 @@ class FluxBoardImeService : InputMethodService() {
                 if (activeLang == "avro" && !isSymbols && k.length == 1 && k[0].isLetter()) {
                     avroBuffer.append(out)
                     ic.setComposingText(safeAvro(avroBuffer.toString()), 1)
-                    renderTopStrip(FluxPrefs.getTheme(this))
+                    renderTopStrip(cachedTheme)
                 } else {
                     flushAvro()
+                    val isSentEnd = out in listOf(".", "!", "?")
                     ic.commitText(out, 1)
                     if (FluxPrefs.isAutoSpacePunct(this) && out in listOf(",", ".", "!", "?", ";", ":", "।")) ic.commitText(" ", 1)
-                    if (FluxPrefs.isAutoCap(this) && out in listOf(".", "!", "?") && (activeLang == "en" || activeLang == "en_uk")) { isShifted = true; renderKeys(FluxPrefs.getTheme(this)) }
                     if (isSymbols && out == "'" && FluxPrefs.isAutoApostrophe(this)) { isSymbols = false; renderAll() }
-                    if (activeLang == "en" && !isSymbols && k.length == 1 && k[0].isLetter()) currentWord.append(out) else currentWord.clear()
-                    renderTopStrip(FluxPrefs.getTheme(this))
+                    if (activeLang in listOf("en", "en_uk") && !isSymbols && k.length == 1 && k[0].isLetter()) {
+                        currentWord.append(out)
+                    } else {
+                        currentWord.clear()
+                    }
+                    renderTopStrip(cachedTheme)
+                    if (isSentEnd && FluxPrefs.isAutoCap(this) && activeLang in listOf("en", "en_uk") && !isCapsLock) {
+                        isShifted = true
+                        renderKeys(FluxPrefs.getTheme(this))
+                        return
+                    }
                 }
-                if (isShifted && !isCapsLock) {
+                if (isShifted && !isCapsLock && k.length == 1 && k[0].isLetter()) {
                     isShifted = false
                     renderKeys(FluxPrefs.getTheme(this))
                 }
             }
         }
+    }
+
+    private fun syncCurrentWordFromText(before: String) {
+        if (before.isEmpty() || !before.last().isLetter()) {
+            currentWord.clear()
+            if (before.endsWith(" ")) {
+                val prev = before.trimEnd(' ').takeLastWhile { it.isLetter() || it == '\'' }
+                if (prev.isNotEmpty()) lastCommittedWord = prev
+            }
+            return
+        }
+        val tail = before.takeLastWhile { it.isLetter() || it == '\'' }
+        currentWord.clear()
+        currentWord.append(tail)
+    }
+
+    private fun isAtStartOrAfterSentenceEndFromText(before: String): Boolean {
+        if (before.isBlank()) return true
+        val trimmed = before.trimEnd(' ', '\t')
+        if (trimmed.isEmpty()) return true
+        val last = trimmed.last()
+        return last == '.' || last == '।' || last == '!' || last == '?' || last == '\n'
+    }
+
+    private fun syncCurrentWordFromEditor() {
+        val ic = currentInputConnection ?: return
+        val before = try { ic.getTextBeforeCursor(40, 0)?.toString() ?: "" } catch (_: Throwable) { return }
+        if (before.isEmpty() || !before.last().isLetter()) {
+            currentWord.clear()
+            // Grab previous word for next-word suggestions when right after a space
+            if (before.endsWith(" ")) {
+                val prev = before.trimEnd(' ').takeLastWhile { it.isLetter() || it == '\'' }
+                if (prev.isNotEmpty()) lastCommittedWord = prev
+            }
+            return
+        }
+        val tail = before.takeLastWhile { it.isLetter() || it == '\'' }
+        currentWord.clear()
+        currentWord.append(tail)
+    }
+
+    private fun isAtStartOrAfterSentenceEnd(): Boolean {
+        val ic = currentInputConnection ?: return true
+        val before = try { ic.getTextBeforeCursor(40, 0)?.toString() ?: "" } catch (_: Throwable) { return true }
+        if (before.isBlank()) return true
+        val trimmed = before.trimEnd(' ', '\t')
+        if (trimmed.isEmpty()) return true
+        val last = trimmed.last()
+        return last == '.' || last == '।' || last == '!' || last == '?' || last == '\n'
+    }
+
+    private fun shouldAutoCapNow(ic: android.view.inputmethod.InputConnection): Boolean {
+        val before = try { ic.getTextBeforeCursor(40, 0)?.toString() ?: "" } catch (_: Throwable) { return false }
+        if (before.isEmpty()) return true
+        val trimmed = before.trimEnd(' ', '\t')
+        if (trimmed.isEmpty()) return true
+        val last = trimmed.last()
+        return last == '.' || last == '!' || last == '?' || last == '\n'
     }
 
     private fun performBackspace() {
@@ -2873,39 +3831,90 @@ class FluxBoardImeService : InputMethodService() {
         return ch.isWhitespace() || ch in charArrayOf('।', '.', ',', ';', ':', '?', '!', '-', '_', '/', '(', ')', '[', ']', '{', '}', '"', '\'', '@', '#')
     }
 
+    private fun isXiaomiFamily(): Boolean {
+        val m = (Build.MANUFACTURER + " " + Build.BRAND).lowercase()
+        return m.contains("xiaomi") || m.contains("redmi") || m.contains("poco")
+    }
+
+    private fun triggerSystemHaptic(isTick: Boolean): Boolean {
+        return try {
+            val code = if (isTick) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) HapticFeedbackConstants.TEXT_HANDLE_MOVE
+                else HapticFeedbackConstants.CLOCK_TICK
+            } else {
+                HapticFeedbackConstants.KEYBOARD_TAP
+            }
+            if (::rootLayout.isInitialized) {
+                rootLayout.performHapticFeedback(code, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING)
+            } else {
+                false
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun vibrateWithImeAttributes(vib: Vibrator, effect: VibrationEffect) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val attrs = VibrationAttributes.Builder()
+                .setUsage(VibrationAttributes.USAGE_IME_FEEDBACK)
+                .build()
+            vib.vibrate(effect, attrs)
+        } else {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            @Suppress("DEPRECATION")
+            vib.vibrate(effect, attrs)
+        }
+    }
+
     private fun cursorTickHaptic() {
         if (!cachedVibOn) return
-        val vib = cachedVibrator ?: return
+        // Xiaomi/HyperOS/MIUI China ROMs route IME haptics reliably through performHapticFeedback
+        if (isXiaomiFamily() && triggerSystemHaptic(isTick = true)) return
+        val vib = cachedVibrator
+        if (vib == null || !vib.hasVibrator()) {
+            triggerSystemHaptic(isTick = true)
+            return
+        }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                vib.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
+                vibrateWithImeAttributes(vib, VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vib.vibrate(VibrationEffect.createOneShot(8L, 120))
+                vibrateWithImeAttributes(vib, VibrationEffect.createOneShot(8L, 140))
             } else {
                 @Suppress("DEPRECATION")
                 vib.vibrate(8L)
             }
-        } catch (_: Throwable) {}
+        } catch (_: Throwable) {
+            triggerSystemHaptic(isTick = true)
+        }
     }
 
     private fun feedback() {
         if (cachedVibOn) {
+            val ms = cachedVibMs.coerceIn(5L, 80L)
             val vib = cachedVibrator
-            try {
-                if (vib != null) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && cachedVibMs <= 16L) {
-                        // Crisp linear-motor click feel across modern Android phones
-                        vib.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK))
-                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        val ms = cachedVibMs.coerceIn(6L, 60L)
-                        val amp = ((ms / 40f).coerceIn(0.35f, 1f) * 200f).toInt().coerceIn(50, 220)
-                        vib.vibrate(VibrationEffect.createOneShot(ms, amp))
+            if (isXiaomiFamily() && ms <= 15L && triggerSystemHaptic(isTick = false)) {
+                // Crisp system linear-motor tap on Xiaomi/HyperOS for short durations
+            } else if (vib == null || !vib.hasVibrator()) {
+                triggerSystemHaptic(isTick = false)
+            } else {
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        // Scale amplitude proportionally so dragging the duration slider feels noticeably different!
+                        val amp = ((ms / 50f).coerceIn(0.28f, 1f) * 255f).toInt().coerceIn(70, 255)
+                        vibrateWithImeAttributes(vib, VibrationEffect.createOneShot(ms, amp))
                     } else {
                         @Suppress("DEPRECATION")
-                        vib.vibrate(cachedVibMs.coerceIn(6L, 60L))
+                        vib.vibrate(ms)
                     }
+                } catch (_: Throwable) {
+                    triggerSystemHaptic(isTick = false)
                 }
-            } catch (_: Throwable) {}
+            }
         }
         if (cachedSoundOn) {
             val am = cachedAudioManager
@@ -2957,13 +3966,13 @@ class GlideHostLayout(
     private var shiftSlideActive = false
     private var lastHitKey: String? = null
     private val sweptKeys = mutableListOf<String>()
-    private val slop = (26 * context.resources.displayMetrics.density)
-    private val swipeThreshold = (52 * context.resources.displayMetrics.density)
+    private val slop = (18 * context.resources.displayMetrics.density)
+    private val swipeThreshold = (38 * context.resources.displayMetrics.density)
 
     init { setWillNotDraw(false) }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
-        when (ev.action) {
+        when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 startX = ev.x; startY = ev.y
                 dragging = false
@@ -2975,14 +3984,23 @@ class GlideHostLayout(
                 if (!shiftSlideActive) hitKeyAt(ev.x, ev.y)?.let { sweptKeys.add(it) }
             }
             MotionEvent.ACTION_MOVE -> {
-                val dist = Math.hypot((ev.x - startX).toDouble(), (ev.y - startY).toDouble()).toFloat()
+                val dx = ev.x - startX
+                val dy = ev.y - startY
+                val dist = Math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
                 if (shiftSlideActive && dist > slop * 0.75f) {
                     dragging = true
                     return true
                 }
-                if (dist > slop && (isGestureActive() || isSlideLeftActive() || isSlideRightActive())) {
+                if (isGestureActive() && dist > slop) {
                     dragging = true
                     return true
+                }
+                // Crisp horizontal dominance check for reliable slide-left backspace & slide-right space across ALL languages
+                if (!isGestureActive() && (isSlideLeftActive() || isSlideRightActive())) {
+                    if (Math.abs(dx) > slop && Math.abs(dx) >= Math.abs(dy) * 1.15f) {
+                        dragging = true
+                        return true
+                    }
                 }
             }
         }
@@ -3008,17 +4026,21 @@ class GlideHostLayout(
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val isUp = ev.actionMasked == MotionEvent.ACTION_UP
                 val dx = ev.x - startX
-                if (shiftSlideActive && ev.action == MotionEvent.ACTION_UP) {
-                    val target = hitKeyAt(ev.x, ev.y) ?: lastHitKey
-                    if (target != null) {
-                        onShiftSlideChar(target.uppercase())
+                val dy = ev.y - startY
+                if (isUp) {
+                    if (shiftSlideActive) {
+                        val target = hitKeyAt(ev.x, ev.y) ?: lastHitKey
+                        if (target != null) {
+                            onShiftSlideChar(target.uppercase())
+                        }
+                    } else if (isGestureActive() && sweptKeys.size >= 2) {
+                        onGlideWord(sweptKeys.joinToString(""))
+                    } else if (!isGestureActive() && dragging && Math.abs(dx) >= Math.abs(dy)) {
+                        if (dx < -swipeThreshold && isSlideLeftActive()) onSlideLeft()
+                        else if (dx > swipeThreshold && isSlideRightActive()) onSlideRight()
                     }
-                } else if (isGestureActive() && sweptKeys.size >= 2) {
-                    onGlideWord(sweptKeys.joinToString(""))
-                } else if (!isGestureActive() && dragging) {
-                    if (dx < -swipeThreshold && isSlideLeftActive()) onSlideLeft()
-                    else if (dx > swipeThreshold && isSlideRightActive()) onSlideRight()
                 }
                 trailPath.reset()
                 sweptKeys.clear()

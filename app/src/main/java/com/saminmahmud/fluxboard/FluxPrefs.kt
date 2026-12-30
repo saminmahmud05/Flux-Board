@@ -168,13 +168,33 @@ object FluxPrefs {
     fun hasKeyShadow(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_SHADOW, true)
     fun isPopupOn(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_POPUP, true)
     fun getPopupStyle(ctx: Context): String = prefs(ctx).getString(KEY_POPUP_STYLE, "rounded") ?: "rounded"
-    fun getFontStyle(ctx: Context): String = prefs(ctx).getString(KEY_FONT, "sans") ?: "sans"
-    fun getTypeface(ctx: Context): Typeface = when (getFontStyle(ctx)) {
+    const val KEY_FONT_EN = "font_style_en"
+    const val KEY_FONT_BN = "font_style_bn"
+
+    fun getFontStyle(ctx: Context): String = getFontStyleEn(ctx)
+    fun getFontStyleEn(ctx: Context): String = prefs(ctx).getString(KEY_FONT_EN, "system") ?: "system"
+    fun getFontStyleBn(ctx: Context): String = prefs(ctx).getString(KEY_FONT_BN, "system") ?: "system"
+
+    fun resolveTypefaceEn(id: String): Typeface = when (id) {
         "serif" -> Typeface.SERIF
-        "mono" -> Typeface.MONOSPACE
-        "rounded" -> Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        else -> Typeface.SANS_SERIF
+        "vanilla" -> Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        "typewriter" -> Typeface.MONOSPACE
+        else -> Typeface.DEFAULT
     }
+
+    fun resolveTypefaceBn(id: String): Typeface = when (id) {
+        "classic_bn" -> Typeface.SERIF
+        "koi" -> Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        "mono_bn" -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        else -> Typeface.DEFAULT
+    }
+
+    fun getTypefaceForLang(ctx: Context, isBangla: Boolean): Typeface {
+        return if (isBangla) resolveTypefaceBn(getFontStyleBn(ctx))
+        else resolveTypefaceEn(getFontStyleEn(ctx))
+    }
+
+    fun getTypeface(ctx: Context): Typeface = getTypefaceForLang(ctx, false)
 
     fun showNumberRow(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_NUM_ROW, false)
     fun showGlobeKey(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_GLOBE, true)

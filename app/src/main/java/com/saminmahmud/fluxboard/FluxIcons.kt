@@ -185,6 +185,45 @@ class LineIconDrawable(
                 }
                 canvas.drawPath(p, paint)
             }
+            "gif" -> {
+                c.drawRoundRect(RectF(p(3f), p(6f), p(21f), p(18f)), p(3f), p(3f), st)
+                val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = this@FluxIcons.color
+                    textSize = p(7.6f)
+                    isFakeBoldText = true
+                    textAlign = Paint.Align.CENTER
+                }
+                c.drawText("GIF", p(12f), p(14.8f), tp)
+            }
+            "share" -> {
+                c.drawCircle(p(18f), p(6f), p(2.4f), st)
+                c.drawCircle(p(6f), p(12f), p(2.4f), st)
+                c.drawCircle(p(18f), p(18f), p(2.4f), st)
+                c.drawLine(p(8.2f), p(10.8f), p(15.8f), p(7.2f), st)
+                c.drawLine(p(8.2f), p(13.2f), p(15.8f), p(16.8f), st)
+            }
+            "resize" -> {
+                c.drawRoundRect(RectF(p(4f), p(5f), p(20f), p(19f)), p(2.5f), p(2.5f), st)
+                c.drawLine(p(9f), p(15f), p(15f), p(9f), st)
+                c.drawLine(p(11.5f), p(9f), p(15f), p(9f), st)
+                c.drawLine(p(15f), p(9f), p(15f), p(12.5f), st)
+                c.drawLine(p(9f), p(15f), p(12.5f), p(15f), st)
+                c.drawLine(p(9f), p(15f), p(9f), p(11.5f), st)
+            }
+            "floating" -> {
+                c.drawRoundRect(RectF(p(3f), p(5f), p(21f), p(19f)), p(3f), p(3f), st)
+                c.drawRoundRect(RectF(p(10f), p(10f), p(18.5f), p(16.5f)), p(1.8f), p(1.8f), st)
+            }
+            "autofill" -> {
+                c.drawRoundRect(RectF(p(4f), p(4f), p(20f), p(20f)), p(3f), p(3f), st)
+                c.drawLine(p(8f), p(12f), p(16f), p(12f), st)
+                c.drawLine(p(12f), p(8f), p(12f), p(16f), st)
+            }
+            "lang" -> {
+                c.drawCircle(p(12f), p(12f), p(8.5f), st)
+                c.drawLine(p(3.5f), p(12f), p(20.5f), p(12f), st)
+                c.drawOval(RectF(p(8f), p(3.5f), p(16f), p(20.5f)), st)
+            }
             "dict" -> {
                 canvas.drawRoundRect(RectF(5*s, 4*s, 19*s, 20*s), 2*s, 2*s, paint)
                 canvas.drawLine(9*s, 9*s, 15*s, 9*s, paint)
