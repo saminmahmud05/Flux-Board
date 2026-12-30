@@ -1,4 +1,4 @@
-name: Build Flux Board APK
+name: Build & Release Flux Board
 
 on:
   push:
@@ -16,35 +16,43 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.RELEASE_TOKEN || github.token }}
 
-      - name: Extract project ZIP
-        id: src
+      - name: Unzip uploaded project ZIP & show files in repo
         run: |
-          if [ -f "settings.gradle.kts" ]; then
-            echo "workdir=." >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
           ZIP_FILE="flux_board_github.zip"
           if [ ! -f "$ZIP_FILE" ]; then
             ZIP_FILE=$(find . -maxdepth 1 -name "*.zip" | head -n 1)
           fi
 
-          if [ -z "$ZIP_FILE" ] || [ ! -f "$ZIP_FILE" ]; then
-            echo "Error: No .zip file found in repo root. Files here:"
-            ls -la
-            exit 1
+          if [ -n "$ZIP_FILE" ] && [ -f "$ZIP_FILE" ]; then
+            echo "Found $ZIP_FILE — extracting into repository root..."
+            rm -rf _extracted && mkdir -p _extracted
+            unzip -qo "$ZIP_FILE" -d _extracted
+
+            FOUND=$(find _extracted -maxdepth 3 -name "settings.gradle.kts" | head -n 1)
+            if [ -z "$FOUND" ]; then
+              echo "Error: settings.gradle.kts not found inside $ZIP_FILE."
+              exit 1
+            fi
+            SRC_DIR=$(dirname "$FOUND")
+            cp -rf "$SRC_DIR"/. .
+            rm -rf _extracted "$ZIP_FILE"
+
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            if ! git diff --cached --quiet; then
+              git commit -m "Extract Flux Board source files [skip ci]"
+              git push origin HEAD:${{ github.ref_name }}
+            fi
           fi
 
-          rm -rf _extracted && mkdir -p _extracted
-          unzip -q "$ZIP_FILE" -d _extracted
-
-          FOUND=$(find _extracted -maxdepth 3 -name "settings.gradle.kts" | head -n 1)
-          if [ -z "$FOUND" ]; then
-            echo "Error: settings.gradle.kts not found inside $ZIP_FILE."
+          if [ ! -f "settings.gradle.kts" ]; then
+            echo "Error: settings.gradle.kts not found in repository."
             exit 1
           fi
-          echo "workdir=$(dirname "$FOUND")" >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -70,31 +78,58 @@ jobs:
             RAW="${GITHUB_REF#refs/tags/}"
             NAME="${RAW#v}"
           else
-            RAW="v1.0.0-dev"
-            NAME="1.0.0"
+            RAW="v1.0.${GITHUB_RUN_NUMBER}"
+            NAME="1.0.${GITHUB_RUN_NUMBER}"
           fi
           echo "tag=${RAW}" >> "$GITHUB_OUTPUT"
           echo "name=${NAME}" >> "$GITHUB_OUTPUT"
           echo "code=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
 
-      - name: Build Debug APK
-        working-directory: ${{ steps.src.outputs.workdir }}
-        run: gradle assembleDebug -PappVersionName=${{ steps.ver.outputs.name }} -PappVersionCode=${{ steps.ver.outputs.code }}
+      - name: Decode optional signing keystore from repo secrets
+        id: sign
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "${RUNNER_TEMP}/fluxboard-release.jks"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "ks_path=${RUNNER_TEMP}/fluxboard-release.jks" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: Rename APK
+      - name: Build signed Release APK (or Debug fallback)
+        env:
+          KEYSTORE_PATH: ${{ steps.sign.outputs.ks_path }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           mkdir -p dist
-          cp "${{ steps.src.outputs.workdir }}/app/build/outputs/apk/debug/app-debug.apk" "dist/FluxBoard-${{ steps.ver.outputs.tag }}.apk"
+          if [ "${{ steps.sign.outputs.signed }}" = "true" ]; then
+            gradle assembleRelease -PappVersionName=${{ steps.ver.outputs.name }} -PappVersionCode=${{ steps.ver.outputs.code }}
+            cp "app/build/outputs/apk/release/app-release.apk" "dist/Flux-Board.apk"
+          else
+            gradle assembleDebug -PappVersionName=${{ steps.ver.outputs.name }} -PappVersionCode=${{ steps.ver.outputs.code }}
+            cp "app/build/outputs/apk/debug/app-debug.apk" "dist/Flux-Board.apk"
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: FluxBoard-APK
-          path: dist/*.apk
+          name: Flux-Board-APK
+          path: dist/Flux-Board.apk
 
-      - name: Publish APK to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish APK to GitHub Release (Flux Board)
         uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
         with:
-          files: dist/*.apk
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: "Flux Board ${{ steps.ver.outputs.tag }}"
+          files: dist/Flux-Board.apk
+          make_latest: "true"
           generate_release_notes: true
