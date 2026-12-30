@@ -2927,7 +2927,7 @@ class MainActivity : AppCompatActivity() {
         val clearBtn = barIcon("close") {
             dockDraft = ""
             et.setText("")
-            alpha = 0.4f
+            dockClearBtn?.alpha = 0.4f
         }.apply {
             alpha = if (dockDraft.isEmpty()) 0.4f else 1f
         }
