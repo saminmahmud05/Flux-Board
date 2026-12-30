@@ -186,43 +186,43 @@ class LineIconDrawable(
                 canvas.drawPath(p, paint)
             }
             "gif" -> {
-                c.drawRoundRect(RectF(p(3f), p(6f), p(21f), p(18f)), p(3f), p(3f), st)
+                canvas.drawRoundRect(RectF(3*s, 6*s, 21*s, 18*s), 3*s, 3*s, paint)
                 val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = this@FluxIcons.color
-                    textSize = p(7.6f)
+                    color = paint.color
+                    textSize = 7.6f * s
                     isFakeBoldText = true
                     textAlign = Paint.Align.CENTER
                 }
-                c.drawText("GIF", p(12f), p(14.8f), tp)
+                canvas.drawText("GIF", 12*s, 14.8f*s, tp)
             }
             "share" -> {
-                c.drawCircle(p(18f), p(6f), p(2.4f), st)
-                c.drawCircle(p(6f), p(12f), p(2.4f), st)
-                c.drawCircle(p(18f), p(18f), p(2.4f), st)
-                c.drawLine(p(8.2f), p(10.8f), p(15.8f), p(7.2f), st)
-                c.drawLine(p(8.2f), p(13.2f), p(15.8f), p(16.8f), st)
+                canvas.drawCircle(18*s, 6*s, 2.4f*s, paint)
+                canvas.drawCircle(6*s, 12*s, 2.4f*s, paint)
+                canvas.drawCircle(18*s, 18*s, 2.4f*s, paint)
+                canvas.drawLine(8.2f*s, 10.8f*s, 15.8f*s, 7.2f*s, paint)
+                canvas.drawLine(8.2f*s, 13.2f*s, 15.8f*s, 16.8f*s, paint)
             }
             "resize" -> {
-                c.drawRoundRect(RectF(p(4f), p(5f), p(20f), p(19f)), p(2.5f), p(2.5f), st)
-                c.drawLine(p(9f), p(15f), p(15f), p(9f), st)
-                c.drawLine(p(11.5f), p(9f), p(15f), p(9f), st)
-                c.drawLine(p(15f), p(9f), p(15f), p(12.5f), st)
-                c.drawLine(p(9f), p(15f), p(12.5f), p(15f), st)
-                c.drawLine(p(9f), p(15f), p(9f), p(11.5f), st)
+                canvas.drawRoundRect(RectF(4*s, 5*s, 20*s, 19*s), 2.5f*s, 2.5f*s, paint)
+                canvas.drawLine(9*s, 15*s, 15*s, 9*s, paint)
+                canvas.drawLine(11.5f*s, 9*s, 15*s, 9*s, paint)
+                canvas.drawLine(15*s, 9*s, 15*s, 12.5f*s, paint)
+                canvas.drawLine(9*s, 15*s, 12.5f*s, 15*s, paint)
+                canvas.drawLine(9*s, 15*s, 9*s, 11.5f*s, paint)
             }
             "floating" -> {
-                c.drawRoundRect(RectF(p(3f), p(5f), p(21f), p(19f)), p(3f), p(3f), st)
-                c.drawRoundRect(RectF(p(10f), p(10f), p(18.5f), p(16.5f)), p(1.8f), p(1.8f), st)
+                canvas.drawRoundRect(RectF(3*s, 5*s, 21*s, 19*s), 3*s, 3*s, paint)
+                canvas.drawRoundRect(RectF(10*s, 10*s, 18.5f*s, 16.5f*s), 1.8f*s, 1.8f*s, paint)
             }
             "autofill" -> {
-                c.drawRoundRect(RectF(p(4f), p(4f), p(20f), p(20f)), p(3f), p(3f), st)
-                c.drawLine(p(8f), p(12f), p(16f), p(12f), st)
-                c.drawLine(p(12f), p(8f), p(12f), p(16f), st)
+                canvas.drawRoundRect(RectF(4*s, 4*s, 20*s, 20*s), 3*s, 3*s, paint)
+                canvas.drawLine(8*s, 12*s, 16*s, 12*s, paint)
+                canvas.drawLine(12*s, 8*s, 12*s, 16*s, paint)
             }
             "lang" -> {
-                c.drawCircle(p(12f), p(12f), p(8.5f), st)
-                c.drawLine(p(3.5f), p(12f), p(20.5f), p(12f), st)
-                c.drawOval(RectF(p(8f), p(3.5f), p(16f), p(20.5f)), st)
+                canvas.drawCircle(12*s, 12*s, 8.5f*s, paint)
+                canvas.drawLine(3.5f*s, 12*s, 20.5f*s, 12*s, paint)
+                canvas.drawOval(RectF(8*s, 3.5f*s, 16*s, 20.5f*s), paint)
             }
             "dict" -> {
                 canvas.drawRoundRect(RectF(5*s, 4*s, 19*s, 20*s), 2*s, 2*s, paint)

@@ -1594,7 +1594,7 @@ class MainActivity : AppCompatActivity() {
         val showNumRow = FluxPrefs.showNumberRow(this)
         val showArrows = FluxPrefs.showArrowKeys(this)
         val useGlobe = FluxPrefs.showGlobeKey(this)
-        val showHints = FluxPrefs.isTouchHoldSym(this) || FluxPrefs.isLpSymbols(this)
+        val showHints = FluxPrefs.isTouchHoldSym(this) || FluxPrefs.showLpSymbols(this)
         val isCopperRing = theme.id == "copper-leather"
         val curLang = if (activeTab == "themes") previewLang else FluxPrefs.getActiveLang(this)
         val isBnNow = curLang in listOf("avro", "probhat", "jatiyo")
