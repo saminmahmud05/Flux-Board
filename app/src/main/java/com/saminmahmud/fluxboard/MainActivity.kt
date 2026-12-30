@@ -3229,6 +3229,21 @@ class MainActivity : AppCompatActivity() {
         }
         dlg.show()
     }
+    private fun playSoundPreview(style: String) {
+        try {
+            val am = getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return
+            if (am.ringerMode != android.media.AudioManager.RINGER_MODE_NORMAL) return
+            val fx = when (style) {
+                "pop" -> android.media.AudioManager.FX_KEYPRESS_SPACEBAR
+                "typewriter" -> android.media.AudioManager.FX_KEYPRESS_RETURN
+                "soft" -> android.media.AudioManager.FX_KEYPRESS_STANDARD
+                else -> android.media.AudioManager.FX_KEY_CLICK
+            }
+            val vol = (FluxPrefs.getSoundVolPct(this) / 100f).coerceIn(0.05f, 1f)
+            am.playSoundEffect(fx, vol)
+        } catch (_: Throwable) {}
+    }
+
     private fun checkGitHubRelease(notify: Boolean) {
         netExec.execute {
             try {
