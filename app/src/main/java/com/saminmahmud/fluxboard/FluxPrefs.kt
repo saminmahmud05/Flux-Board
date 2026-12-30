@@ -439,24 +439,16 @@ object FluxPrefs {
             }
         }
         if (!useShadow) return face
-        val baseS = Color.parseColor(shadowHex)
-        // Subtle crisp dark bottom bar under every keycap (matches zoomed screenshots across all 12 themes)
-        val darkened = if (shadowHex.equals("#8f5c32", ignoreCase = true)) {
-            baseS
-        } else {
-            Color.rgb(
-                (Color.red(baseS) * 0.68f).toInt(),
-                (Color.green(baseS) * 0.68f).toInt(),
-                (Color.blue(baseS) * 0.68f).toInt()
-            )
-        }
         val lip = GradientDrawable().apply {
-            setColor(darkened)
+            setColor(Color.parseColor(shadowHex))
             cornerRadius = radPx
         }
         val ld = android.graphics.drawable.LayerDrawable(arrayOf(lip, face))
-        val lipPx = (3.4f * d).toInt().coerceAtLeast(3)
-        ld.setLayerInset(1, 0, 0, 0, lipPx)
+        val lipPx = (2.0f * d).toInt().coerceAtLeast(2)
+        val sidePx = (1.5f * d).toInt().coerceAtLeast(1)
+        // Visual gap is baked into the drawable inset so 100% of the row stays tappable!
+        ld.setLayerInset(0, sidePx, 0, sidePx, 0)
+        ld.setLayerInset(1, sidePx, 0, sidePx, lipPx)
         return ld
     }
 

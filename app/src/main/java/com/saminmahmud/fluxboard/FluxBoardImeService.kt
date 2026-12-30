@@ -507,21 +507,37 @@ class FluxBoardImeService : InputMethodService() {
         if (cachedClipSugg) {
             netExec.execute {
                 val found = getRecentScreenshotUri()
-                if (found != cachedScreenshotUri) {
-                    cachedScreenshotUri = found
-                    cachedScreenshotThumb = found?.let { uri ->
-                        try {
+                val newUri = found?.first
+                val newTimeMs = found?.second ?: 0L
+                val changed = (newUri != cachedScreenshotUri) || (newTimeMs != cachedScreenshotTimeMs)
+                if (changed) {
+                    val prevUri = cachedScreenshotUri
+                    cachedScreenshotUri = newUri
+                    cachedScreenshotTimeMs = newTimeMs
+                    if (newUri == null) {
+                        cachedScreenshotThumb = null
+                    } else if (newUri != prevUri || cachedScreenshotThumb == null) {
+                        cachedScreenshotThumb = try {
                             val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 8 }
-                            contentResolver.openInputStream(uri)?.use { ins ->
+                            contentResolver.openInputStream(newUri)?.use { ins ->
                                 android.graphics.BitmapFactory.decodeStream(ins, null, opts)
                             }
                         } catch (_: Throwable) { null }
                     }
-                    handler.post { if (::rootLayout.isInitialized && activePanel == "none") renderTopStrip(cachedTheme) }
+                    handler.post {
+                        if (::rootLayout.isInitialized) {
+                            when (activePanel) {
+                                "none" -> renderTopStrip(cachedTheme)
+                                "clipboard" -> renderAll()
+                            }
+                        }
+                    }
                 }
             }
         } else {
             cachedScreenshotUri = null
+            cachedScreenshotTimeMs = 0L
+            cachedScreenshotThumb = null
         }
     }
 
@@ -547,14 +563,26 @@ class FluxBoardImeService : InputMethodService() {
         }
     }
 
-    private fun getRecentScreenshotUri(): android.net.Uri? {
+    private fun getRecentScreenshotUri(): Pair<android.net.Uri, Long>? {
         return try {
-            val cutoffSec = (System.currentTimeMillis() / 1000L) - 180L
-            val proj = arrayOf(
-                android.provider.MediaStore.Images.Media._ID,
-                android.provider.MediaStore.Images.Media.DISPLAY_NAME,
-                android.provider.MediaStore.Images.Media.DATE_ADDED
-            )
+            val nowMs = System.currentTimeMillis()
+            val cutoffSec = (nowMs / 1000L) - 65L
+            val proj = if (Build.VERSION.SDK_INT >= 29) {
+                arrayOf(
+                    android.provider.MediaStore.Images.Media._ID,
+                    android.provider.MediaStore.Images.Media.DISPLAY_NAME,
+                    android.provider.MediaStore.Images.Media.DATE_ADDED,
+                    android.provider.MediaStore.Images.Media.DATE_TAKEN,
+                    android.provider.MediaStore.Images.Media.RELATIVE_PATH
+                )
+            } else {
+                arrayOf(
+                    android.provider.MediaStore.Images.Media._ID,
+                    android.provider.MediaStore.Images.Media.DISPLAY_NAME,
+                    android.provider.MediaStore.Images.Media.DATE_ADDED,
+                    android.provider.MediaStore.Images.Media.DATE_TAKEN
+                )
+            }
             val sel = "${android.provider.MediaStore.Images.Media.DATE_ADDED} >= ?"
             val args = arrayOf(cutoffSec.toString())
             contentResolver.query(
@@ -563,12 +591,23 @@ class FluxBoardImeService : InputMethodService() {
                 "${android.provider.MediaStore.Images.Media.DATE_ADDED} DESC"
             )?.use { cur ->
                 while (cur.moveToNext()) {
-                    val name = cur.getString(1)?.lowercase() ?: ""
-                    if (name.contains("screenshot") || name.contains("screen")) {
-                        val id = cur.getLong(0)
-                        return android.content.ContentUris.withAppendedId(
-                            android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id
-                        )
+                    val id = cur.getLong(0)
+                    val name = cur.getString(1)?.lowercase().orEmpty()
+                    val dateAddedMs = cur.getLong(2) * 1000L
+                    val dateTakenMs = if (!cur.isNull(3)) cur.getLong(3) else 0L
+                    val relPath = if (Build.VERSION.SDK_INT >= 29) cur.getString(4)?.lowercase().orEmpty() else ""
+                    val isShot = name.contains("screenshot") || name.contains("screen") || relPath.contains("screenshot")
+                    if (isShot) {
+                        val shotTimeMs = when {
+                            dateTakenMs > nowMs - 120_000L && dateTakenMs <= nowMs + 5_000L -> dateTakenMs
+                            else -> dateAddedMs
+                        }
+                        if (nowMs - shotTimeMs <= 60_000L) {
+                            val uri = android.content.ContentUris.withAppendedId(
+                                android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id
+                            )
+                            return uri to shotTimeMs
+                        }
                     }
                 }
             }
@@ -770,7 +809,11 @@ class FluxBoardImeService : InputMethodService() {
             syncCurrentWordFromText(stripBefore)
         }
         val afterSentenceOrEmpty = isAtStartOrAfterSentenceEndFromText(stripBefore)
-        val showNextWords = activePanel == "none" && !afterSentenceOrEmpty && currentWord.isEmpty() && lastCommittedWord.isNotEmpty() && FluxPrefs.isNextWordSuggOn(this) && (activeLang == "en" || activeLang == "en_uk")
+        val hasFreshClipOrSs = activePanel == "none" && cachedClipSugg && currentWord.isEmpty() && (
+            (cachedScreenshotUri != null && (System.currentTimeMillis() - cachedScreenshotTimeMs < 60_000L)) ||
+            (cachedRecentClipText.isNotEmpty() && (System.currentTimeMillis() - cachedClipShownTime < 60_000L))
+        )
+        val showNextWords = activePanel == "none" && !afterSentenceOrEmpty && !hasFreshClipOrSs && currentWord.isEmpty() && lastCommittedWord.isNotEmpty() && FluxPrefs.isNextWordSuggOn(this) && (activeLang == "en" || activeLang == "en_uk")
         val showSuggestions = activePanel == "none" && !afterSentenceOrEmpty && currentWord.isNotEmpty() && FluxPrefs.isWordSuggOn(this) && (activeLang == "en" || activeLang == "en_uk")
         val showSymEmojiStrip = activePanel == "none" && isSymbols && FluxPrefs.isEmojiInSym(this)
         val ssIsFreshGlobal = activePanel == "none" && cachedClipSugg && cachedScreenshotUri != null && (System.currentTimeMillis() - cachedScreenshotTimeMs < 60_000L)
@@ -893,7 +936,7 @@ class FluxBoardImeService : InputMethodService() {
                 }
                 midWrap.addView(nRow)
             }
-        } else if (activePanel == "none" && cachedClipSugg && afterSentenceOrEmpty && (
+        } else if (activePanel == "none" && cachedClipSugg && currentWord.isEmpty() && (
                 (cachedScreenshotUri != null && (System.currentTimeMillis() - cachedScreenshotTimeMs < 60_000L)) ||
                 (cachedRecentClipText.isNotEmpty() && (System.currentTimeMillis() - cachedClipShownTime < 60_000L))
             )) {
@@ -2245,11 +2288,57 @@ class FluxBoardImeService : InputMethodService() {
     private fun renderClipboardPanel(theme: FluxTheme) {
         syncClipboardFromSystem()
         val clips = FluxPrefs.getClipHistory(this)
+        val hasFreshSs = cachedScreenshotUri != null && (System.currentTimeMillis() - cachedScreenshotTimeMs < 60_000L)
         val scroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(190))
         }
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(4), dp(8), dp(6)) }
-        if (clips.isEmpty()) {
+        if (hasFreshSs) {
+            val ssUri = cachedScreenshotUri!!
+            val ssRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = FluxPrefs.roundedBg(this@FluxBoardImeService, theme.keyBg, 14f, theme.accent, 1.3f)
+                setPadding(dp(10), dp(8), dp(12), dp(8))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) }
+                setOnClickListener {
+                    feedback()
+                    commitScreenshot(ssUri)
+                    cachedScreenshotUri = null
+                    cachedScreenshotTimeMs = 0L
+                    cachedScreenshotThumb = null
+                    activePanel = "none"
+                    renderAll()
+                }
+            }
+            val thumb = cachedScreenshotThumb
+            if (thumb != null) {
+                ssRow.addView(ImageView(this).apply {
+                    setImageBitmap(thumb)
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    background = FluxPrefs.roundedBg(this@FluxBoardImeService, theme.keyBorder, 10f)
+                    clipToOutline = true
+                    layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(10) }
+                })
+            }
+            ssRow.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                addView(TextView(this@FluxBoardImeService).apply {
+                    text = "Screenshot"
+                    textSize = 13.5f
+                    paint.isFakeBoldText = true
+                    setTextColor(Color.parseColor(theme.keyText))
+                })
+                addView(TextView(this@FluxBoardImeService).apply {
+                    text = "Recent screenshot · Tap to paste"
+                    textSize = 11.5f
+                    setTextColor(Color.parseColor(theme.keySub))
+                })
+            })
+            col.addView(ssRow)
+        }
+        if (clips.isEmpty() && !hasFreshSs) {
             col.addView(TextView(this).apply {
                 text = "Clipboard is empty"
                 textSize = 13f
@@ -2509,7 +2598,7 @@ class FluxBoardImeService : InputMethodService() {
                         if (isCopperRing) 1.3f else 0.9f
                     ) else null
                     elevation = if (borders && shadow) dp(2).toFloat() else 0f
-                    layoutParams = LinearLayout.LayoutParams(0, keyHeight, weight).apply { setMargins(gap, 0, gap, 0) }
+                    layoutParams = LinearLayout.LayoutParams(0, keyHeight, weight).apply { setMargins(0, 0, 0, 0) }
                     if (k == "DEL") {
                         setOnTouchListener { v, ev ->
                             when (ev.actionMasked) {
@@ -2820,7 +2909,7 @@ class FluxBoardImeService : InputMethodService() {
                 val symHint = if (showHint) keySymbolHints[k.lowercase()] else null
                 if (symHint != null) {
                     val wrap = android.widget.FrameLayout(this).apply {
-                        layoutParams = LinearLayout.LayoutParams(0, keyHeight, weight).apply { setMargins(gap, 0, gap, 0) }
+                        layoutParams = LinearLayout.LayoutParams(0, keyHeight, weight).apply { setMargins(0, 0, 0, 0) }
                         background = btn.background
                         elevation = btn.elevation
                     }
@@ -2869,7 +2958,7 @@ class FluxBoardImeService : InputMethodService() {
                     if (isCopper) 1.3f else 0.9f
                 ) else null
                 elevation = if (borders && shadow) dp(2).toFloat() else 0f
-                layoutParams = LinearLayout.LayoutParams(0, keyHeight, weight).apply { setMargins(gap, 0, gap, 0) }
+                layoutParams = LinearLayout.LayoutParams(0, keyHeight, weight).apply { setMargins(0, 0, 0, 0) }
                 setOnClickListener { feedback(); onClick() }
                 if (onLong != null) setOnLongClickListener { feedback(); onLong(); true }
             }
@@ -2898,7 +2987,7 @@ class FluxBoardImeService : InputMethodService() {
                 if (theme.id == "copper-leather") 1.3f else 0.9f
             ) else null
             elevation = if (borders && shadow) dp(2).toFloat() else 0f
-            layoutParams = LinearLayout.LayoutParams(0, keyHeight, 1.0f).apply { setMargins(gap, 0, gap, 0) }
+            layoutParams = LinearLayout.LayoutParams(0, keyHeight, 1.0f).apply { setMargins(0, 0, 0, 0) }
             setOnClickListener {
                 feedback(); flushAvro()
                 if (useGlobe) {
@@ -2930,7 +3019,7 @@ class FluxBoardImeService : InputMethodService() {
                     if (isCopper) 1.3f else 0.9f
                 ) else null
                 elevation = if (borders && shadow) dp(2).toFloat() else 0f
-                layoutParams = LinearLayout.LayoutParams(0, keyHeight, 0.9f).apply { setMargins(gap, 0, gap, 0) }
+                layoutParams = LinearLayout.LayoutParams(0, keyHeight, 0.9f).apply { setMargins(0, 0, 0, 0) }
                 addView(TextView(this@FluxBoardImeService).apply {
                     text = commaChar
                     textSize = 20f
@@ -2974,7 +3063,7 @@ class FluxBoardImeService : InputMethodService() {
                 if (theme.id == "copper-leather") 1.3f else 0.9f
             ) else null
             elevation = if (borders && shadow) dp(2).toFloat() else 0f
-            layoutParams = LinearLayout.LayoutParams(0, keyHeight, 3.4f).apply { setMargins(gap, 0, gap, 0) }
+            layoutParams = LinearLayout.LayoutParams(0, keyHeight, 3.4f).apply { setMargins(0, 0, 0, 0) }
             setOnTouchListener { v, ev ->
                 val stepPx = dp(9).toFloat().coerceAtLeast(12f)
                 val deadZonePx = dp(10).toFloat()
@@ -3560,13 +3649,10 @@ class FluxBoardImeService : InputMethodService() {
                     var finalWord = rawWord
                     var replaced = false
                     if (FluxPrefs.isAutoCorrect(this) && activeLang in listOf("en", "en_uk")) {
-                        val middleBest = buildSuggestions(rawWord).getOrNull(1)
-                        val fix = if (!middleBest.isNullOrBlank() && middleBest.firstOrNull()?.isLetter() == true && !middleBest.equals(rawWord, true)) {
-                            middleBest
-                        } else {
-                            autoCorrectMap[typed]
-                        }
-                        if (fix != null) {
+                        // Only auto-replace genuine typos from autoCorrectMap on Space.
+                        // Never overwrite valid words (e.g. "the" -> "they", "to" -> "Today").
+                        val fix = autoCorrectMap[typed]
+                        if (fix != null && !fix.equals(rawWord, true)) {
                             val casedFix = if (rawWord.firstOrNull()?.isUpperCase() == true && fix.firstOrNull()?.isLowerCase() == true) {
                                 fix.replaceFirstChar { it.uppercase() }
                             } else {
@@ -3873,43 +3959,51 @@ class FluxBoardImeService : InputMethodService() {
     private fun buildSuggestions(prefixRaw: String): List<String> {
         val p = prefixRaw.lowercase()
         val dict = FluxPrefs.getPersonalDict(this)
-        val candidates = mutableListOf<String>()
-        if (FluxPrefs.isAutoCorrect(this)) {
-            autoCorrectMap[p]?.let { fix -> if (fix !in candidates) candidates.add(fix) }
-        }
-        if (FluxPrefs.isGrammarCheck(this) && p == "i") {
-            if ("I" !in candidates) candidates.add(0, "I")
-        }
-        val scMatch = FluxPrefs.getShortcuts(this).firstOrNull { it.first.lowercase() == p }
-        if (scMatch != null && scMatch.second !in candidates) candidates.add(0, scMatch.second)
-
         val pool = (dict + baseWords).distinct()
-        val prefixMatches = pool.filter { it.lowercase().startsWith(p) && it.lowercase() != p }
-        for (m in prefixMatches) {
-            if (m !in candidates) candidates.add(m)
-            if (candidates.size >= 4) break
-        }
+        val isExactValidWord = pool.any { it.equals(p, true) }
+
+        val scMatch = FluxPrefs.getShortcuts(this).firstOrNull { it.first.lowercase() == p }?.second
+        val autoFix = if (FluxPrefs.isAutoCorrect(this)) autoCorrectMap[p] else null
+        val grammarFix = if (FluxPrefs.isGrammarCheck(this) && p == "i") "I" else null
+
+        val prefixMatches = pool.filter { it.lowercase().startsWith(p) && !it.equals(p, true) }.toMutableList()
         if (FluxPrefs.isFilterOffensive(this)) {
-            candidates.removeAll { it.lowercase() in offensiveFilter }
+            prefixMatches.removeAll { it.lowercase() in offensiveFilter }
         }
 
-        // Preserve leading capitalization if user typed uppercase
-        val casedBest = candidates.firstOrNull()?.let { best ->
-            if (prefixRaw.firstOrNull()?.isUpperCase() == true && best.firstOrNull()?.isLowerCase() == true) {
-                best.replaceFirstChar { it.uppercase() }
-            } else best
-        } ?: prefixRaw
+        fun matchCase(word: String): String {
+            return if (prefixRaw.firstOrNull()?.isUpperCase() == true && word.firstOrNull()?.isLowerCase() == true) {
+                word.replaceFirstChar { it.uppercase() }
+            } else word
+        }
 
-        val left = if (prefixRaw.lowercase() != casedBest.lowercase()) prefixRaw
-            else candidates.getOrNull(1) ?: prefixRaw
+        // If user typed a real word (e.g. "the", "to") and there's no typo/shortcut/grammar fix,
+        // keep their exact word in the highlighted middle slot so Space won't replace it.
+        val middle = when {
+            scMatch != null -> scMatch
+            autoFix != null -> matchCase(autoFix)
+            grammarFix != null -> grammarFix
+            isExactValidWord -> prefixRaw
+            prefixMatches.isNotEmpty() -> matchCase(prefixMatches.first())
+            else -> prefixRaw
+        }
+
+        val left = if (!middle.equals(prefixRaw, true)) {
+            prefixRaw
+        } else {
+            prefixMatches.firstOrNull { !it.equals(middle, true) }?.let { matchCase(it) }
+                ?: listOf("the", "to", "and").firstOrNull { !it.equals(middle, true) }
+                ?: prefixRaw
+        }
+
         val right = when {
             FluxPrefs.isEmojiPred(this) && emojiHints.containsKey(p) -> emojiHints[p]!!
-            else -> candidates.firstOrNull { !it.equals(casedBest, true) && !it.equals(left, true) }
-                ?: listOf("the", "to", "and").firstOrNull { !it.equals(casedBest, true) && !it.equals(left, true) }
-                ?: casedBest
+            else -> prefixMatches.firstOrNull { !it.equals(middle, true) && !it.equals(left, true) }?.let { matchCase(it) }
+                ?: listOf("the", "to", "and", "is").firstOrNull { !it.equals(middle, true) && !it.equals(left, true) }
+                ?: middle
         }
         // ALWAYS return 3 tabs: [left, HIGHLIGHTED BEST (middle), right]
-        return listOf(left, casedBest, right)
+        return listOf(left, middle, right)
     }
     private fun applySuggestion(chosen: String) {
         val ic = currentInputConnection ?: return
@@ -4165,7 +4259,7 @@ class GlideHostLayout(
     private var shiftSlideActive = false
     private var lastHitKey: String? = null
     private val sweptKeys = mutableListOf<String>()
-    private val slop = (26 * context.resources.displayMetrics.density)
+    private val slop = (30 * context.resources.displayMetrics.density)
     private val swipeThreshold = (38 * context.resources.displayMetrics.density)
 
     init { setWillNotDraw(false) }

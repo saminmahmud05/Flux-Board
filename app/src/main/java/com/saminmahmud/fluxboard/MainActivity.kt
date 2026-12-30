@@ -47,6 +47,7 @@ class MainActivity : AppCompatActivity() {
     private var dockEditTextRef: EditText? = null
     private var navPillRef: View? = null
     private var previewSampleKey: View? = null
+    private var previewOverlayHost: FrameLayout? = null
     private var previewSampleLabel: String = "g"
     private var dockClearBtn: ImageView? = null
     private var fabBtn: ImageView? = null
@@ -554,6 +555,13 @@ class MainActivity : AppCompatActivity() {
             }
         }
         outer.addView(fab)
+        val ov = FrameLayout(this).apply {
+            isClickable = false
+            isFocusable = false
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+        previewOverlayHost = ov
+        outer.addView(ov)
         setContentView(outer)
     }
 
@@ -1519,8 +1527,10 @@ class MainActivity : AppCompatActivity() {
                         if (popOn) setOnClickListener {
                             FluxPrefs.prefs(this@MainActivity).edit().putString(FluxPrefs.KEY_POPUP_STYLE, sid).apply()
                             renderMainShell()
-                            // Immediately play the selected pop-up animation on the preview keyboard above!
-                            handler.postDelayed({ try { showPreviewPopupAnim(theme, sid) } catch (_: Throwable) {} }, 120L)
+                            val host = previewOverlayHost
+                            host?.post {
+                                try { showPreviewPopupAnim(theme, sid) } catch (_: Throwable) {}
+                            }
                         }
                     }
                     tile.addView(TextView(this).apply {
@@ -1629,7 +1639,7 @@ class MainActivity : AppCompatActivity() {
             if (isFinishing || isDestroyed) return
             val anchor = previewSampleKey ?: return
             if (!anchor.isAttachedToWindow || anchor.width <= 0 || anchor.height <= 0) return
-            val decor = window?.decorView as? FrameLayout ?: return
+            val decor = previewOverlayHost ?: return
             val loc = IntArray(2)
             val dLoc = IntArray(2)
             anchor.getLocationInWindow(loc)
