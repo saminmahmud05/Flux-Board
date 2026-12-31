@@ -224,6 +224,23 @@ class LineIconDrawable(
                 canvas.drawLine(3.5f*s, 12*s, 20.5f*s, 12*s, paint)
                 canvas.drawOval(RectF(8*s, 3.5f*s, 16*s, 20.5f*s), paint)
             }
+            "numpad" -> {
+                val fp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = paint.color; style = Paint.Style.FILL }
+                val cols = listOf(7f, 12f, 17f)
+                val rows = listOf(6.5f, 11.5f, 16.5f)
+                for (rx in cols) {
+                    for (ry in rows) {
+                        canvas.drawCircle(rx * s, ry * s, 1.5f * s, fp)
+                    }
+                }
+            }
+            "trash" -> {
+                canvas.drawLine(4.5f * s, 6.5f * s, 19.5f * s, 6.5f * s, paint)
+                canvas.drawRoundRect(RectF(8.5f * s, 3.8f * s, 15.5f * s, 6.5f * s), 1f * s, 1f * s, paint)
+                canvas.drawRoundRect(RectF(6.5f * s, 6.5f * s, 17.5f * s, 20f * s), 2f * s, 2f * s, paint)
+                canvas.drawLine(10f * s, 10f * s, 10f * s, 16.5f * s, paint)
+                canvas.drawLine(14f * s, 10f * s, 14f * s, 16.5f * s, paint)
+            }
             "dict" -> {
                 canvas.drawRoundRect(RectF(5*s, 4*s, 19*s, 20*s), 2*s, 2*s, paint)
                 canvas.drawLine(9*s, 9*s, 15*s, 9*s, paint)

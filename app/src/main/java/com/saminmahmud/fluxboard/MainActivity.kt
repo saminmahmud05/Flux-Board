@@ -209,6 +209,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val tab = intent.getStringExtra("open_tab")
+        if (!tab.isNullOrEmpty()) {
+            activeTab = tab
+            activeDimSheet = null
+            if (!showingSplash && !inOnboarding) renderMainShell()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestHighRefreshRate()
@@ -460,15 +471,87 @@ class MainActivity : AppCompatActivity() {
         window.navigationBarColor = Color.parseColor(bgColor())
 
         val outer = FrameLayout(this).apply { setBackgroundColor(Color.parseColor(bgColor())) }
-        val scroll = ScrollView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            setPadding(dp(16), dp(20), dp(16), dp(if (dockOpen) 420 else 156))
-            clipToPadding = false
-        }
-        mainScrollRef = scroll
         val contentCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        scroll.addView(contentCol)
-        outer.addView(scroll)
+        if (activeTab == "themes") {
+            val rootSplit = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            }
+            val stickyTop = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundColor(Color.parseColor(bgColor()))
+                elevation = dp(4).toFloat()
+            }
+            val stickyHeader = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(16), dp(16), dp(4))
+            }
+            addLangHeader(stickyHeader, theme, "Themes", "Keyboard appearance", "home")
+            val lpRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setPadding(0, 0, 0, dp(6))
+            }
+            for ((code, lbl) in listOf("en" to "EN", "avro" to "Avro", "probhat" to "Probhat", "jatiyo" to "Jatiyo")) {
+                val sel = previewLang == code
+                lpRow.addView(TextView(this).apply {
+                    text = lbl; textSize = 12f; paint.isFakeBoldText = sel
+                    setTextColor(Color.parseColor(if (sel) theme.accentText else txtMuted()))
+                    background = FluxPrefs.roundedBg(this@MainActivity, if (sel) theme.accent else cardColor(), 18f, if (sel) null else cardBorder())
+                    setPadding(dp(15), dp(6), dp(15), dp(6))
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }
+                    setOnClickListener { previewLang = code; renderMainShell() }
+                })
+            }
+            stickyHeader.addView(lpRow)
+            stickyHeader.addView(TextView(this).apply {
+                text = "Tap any key to test pop-up"
+                textSize = 11.5f; paint.isFakeBoldText = true
+                setTextColor(Color.parseColor(txtMuted()))
+                setPadding(dp(2), 0, 0, dp(4))
+            })
+            stickyTop.addView(stickyHeader)
+            // Full-width exact-height live keyboard preview pinned above the scroll area!
+            stickyTop.addView(buildMiniKeyboardPreview(theme))
+            val tabScroll = android.widget.HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false
+                setPadding(dp(16), dp(10), dp(16), dp(8))
+            }
+            val tabRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for ((id, lbl) in listOf("themes" to "Themes", "adjustments" to "Adjustments", "typography" to "Typography", "animations" to "Animations")) {
+                val sel = themeSubTab == id
+                tabRow.addView(TextView(this).apply {
+                    text = lbl; textSize = 13f; paint.isFakeBoldText = sel
+                    setTextColor(Color.parseColor(if (sel) theme.accentText else txtMuted()))
+                    background = FluxPrefs.roundedBg(this@MainActivity, if (sel) theme.accent else cardColor(), 12f, if (sel) null else cardBorder())
+                    setPadding(dp(16), dp(9), dp(16), dp(9))
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }
+                    setOnClickListener { themeSubTab = id; renderMainShell() }
+                })
+            }
+            tabScroll.addView(tabRow)
+            stickyTop.addView(tabScroll)
+            rootSplit.addView(stickyTop)
+
+            val scroll = ScrollView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+                setPadding(dp(16), dp(6), dp(16), dp(if (dockOpen) 420 else 156))
+                clipToPadding = false
+            }
+            mainScrollRef = scroll
+            scroll.addView(contentCol)
+            rootSplit.addView(scroll)
+            outer.addView(rootSplit)
+        } else {
+            val scroll = ScrollView(this).apply {
+                layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                setPadding(dp(16), dp(20), dp(16), dp(if (dockOpen) 420 else 156))
+                clipToPadding = false
+            }
+            mainScrollRef = scroll
+            scroll.addView(contentCol)
+            outer.addView(scroll)
+        }
 
         when (activeTab) {
             "themes" -> renderThemesPage(contentCol, theme)
@@ -1223,62 +1306,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderThemesPage(col: LinearLayout, theme: FluxTheme) {
-        addLangHeader(col, theme, "Themes", "Keyboard appearance", "home")
-
-        // Left-aligned quick layout pills: EN | Avro | Probhat | Jatiyo
-        val lpRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(8))
-        }
-        for ((code, lbl) in listOf("en" to "EN", "avro" to "Avro", "probhat" to "Probhat", "jatiyo" to "Jatiyo")) {
-            val sel = previewLang == code
-            lpRow.addView(TextView(this).apply {
-                text = lbl
-                textSize = 12f
-                paint.isFakeBoldText = sel
-                setTextColor(Color.parseColor(if (sel) theme.accentText else txtMuted()))
-                background = FluxPrefs.roundedBg(this@MainActivity, if (sel) theme.accent else cardColor(), 18f, if (sel) null else cardBorder())
-                setPadding(dp(15), dp(6), dp(15), dp(6))
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }
-                setOnClickListener { previewLang = code; renderMainShell() }
-            })
-        }
-        col.addView(lpRow)
-
-        col.addView(TextView(this).apply {
-            text = "Tap any key to test pop-up"
-            textSize = 12f
-            paint.isFakeBoldText = true
-            setTextColor(Color.parseColor(txtMain()))
-            setPadding(dp(2), dp(2), 0, dp(8))
-        })
-
-        // Full 4-row interactive keyboard preview (tapping any key triggers pop-up test!)
-        col.addView(buildMiniKeyboardPreview(theme))
-
-        // Horizontally scrollable 4-tab bar: Themes | Adjustments | Typography | Animations
-        val tabScroll = android.widget.HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            setPadding(0, dp(14), 0, dp(12))
-        }
-        val tabRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        for ((id, lbl) in listOf("themes" to "Themes", "adjustments" to "Adjustments", "typography" to "Typography", "animations" to "Animations")) {
-            val sel = themeSubTab == id
-            tabRow.addView(TextView(this).apply {
-                text = lbl
-                textSize = 13f
-                paint.isFakeBoldText = sel
-                setTextColor(Color.parseColor(if (sel) theme.accentText else txtMuted()))
-                background = FluxPrefs.roundedBg(this@MainActivity, if (sel) theme.accent else cardColor(), 12f, if (sel) null else cardBorder())
-                setPadding(dp(16), dp(9), dp(16), dp(9))
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }
-                setOnClickListener { themeSubTab = id; renderMainShell() }
-            })
-        }
-        tabScroll.addView(tabRow)
-        col.addView(tabScroll)
-
         when (themeSubTab) {
             "adjustments" -> {
                 val curSize = FluxPrefs.getKeySizePct(this)
@@ -1646,11 +1673,13 @@ class MainActivity : AppCompatActivity() {
             decor.getLocationInWindow(dLoc)
 
             val rad = when (style) {
-                "square" -> 4f
-                "fluid", "burst" -> 26f
-                else -> 16f
+                "square" -> 5f
+                "fluid" -> 18f
+                else -> 32f
             }
             val sizePx = dp(48)
+            val leftPos = (loc[0] - dLoc[0]) + (anchor.width - sizePx) / 2
+            val topPos = ((loc[1] - dLoc[1]) - sizePx - dp(6)).coerceAtLeast(dp(8))
             val isBn = previewLang in listOf("avro", "probhat", "jatiyo")
             val pv = TextView(this).apply {
                 text = previewSampleLabel
@@ -1664,24 +1693,38 @@ class MainActivity : AppCompatActivity() {
                 pivotX = sizePx / 2f
                 pivotY = sizePx.toFloat()
                 layoutParams = FrameLayout.LayoutParams(sizePx, sizePx).apply {
-                    leftMargin = (loc[0] - dLoc[0]) + (anchor.width - sizePx) / 2
-                    topMargin = ((loc[1] - dLoc[1]) - sizePx - dp(6)).coerceAtLeast(dp(8))
+                    leftMargin = leftPos
+                    topMargin = topPos
                 }
+            }
+            var burstRing: View? = null
+            if (style == "burst") {
+                burstRing = View(this).apply {
+                    elevation = dp(18).toFloat()
+                    background = FluxPrefs.roundedBg(this@MainActivity, "#00000000", 36f, theme.accent, 2.5f)
+                    layoutParams = FrameLayout.LayoutParams(sizePx, sizePx).apply {
+                        leftMargin = leftPos
+                        topMargin = topPos
+                    }
+                    scaleX = 0.7f; scaleY = 0.7f; alpha = 0.95f
+                }
+                decor.addView(burstRing)
+                burstRing.animate().scaleX(1.65f).scaleY(1.65f).alpha(0f).setDuration(300L).start()
             }
             decor.addView(pv)
             when (style) {
                 "square" -> {
-                    pv.scaleX = 0.8f; pv.scaleY = 0.8f; pv.alpha = 0f
-                    pv.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(75L).start()
+                    pv.scaleX = 0.88f; pv.scaleY = 0.88f; pv.translationY = dp(4).toFloat(); pv.alpha = 0.7f
+                    pv.animate().scaleX(1f).scaleY(1f).translationY(0f).alpha(1f).setDuration(90L).start()
                 }
                 "fluid" -> {
-                    pv.scaleX = 0.62f; pv.scaleY = 0.62f; pv.translationY = dp(12).toFloat()
-                    pv.animate().scaleX(1f).scaleY(1f).translationY(0f).setDuration(190L)
-                        .setInterpolator(android.view.animation.OvershootInterpolator(2.6f)).start()
+                    pv.scaleX = 0.5f; pv.scaleY = 1.25f; pv.translationY = dp(16).toFloat()
+                    pv.animate().scaleX(1f).scaleY(1f).translationY(0f).setDuration(240L)
+                        .setInterpolator(android.view.animation.OvershootInterpolator(2.2f)).start()
                 }
                 "burst" -> {
-                    pv.scaleX = 0.55f; pv.scaleY = 0.55f; pv.alpha = 0.65f
-                    pv.animate().scaleX(1.2f).scaleY(1.2f).alpha(1f).setDuration(110L)
+                    pv.scaleX = 0.55f; pv.scaleY = 0.55f; pv.alpha = 0.75f
+                    pv.animate().scaleX(1.22f).scaleY(1.22f).alpha(1f).setDuration(110L)
                         .withEndAction {
                             try {
                                 if (pv.isAttachedToWindow) pv.animate().scaleX(1f).scaleY(1f).setDuration(100L).start()
@@ -1689,8 +1732,8 @@ class MainActivity : AppCompatActivity() {
                         }.start()
                 }
                 else -> {
-                    pv.scaleX = 0.72f; pv.scaleY = 0.72f; pv.translationY = dp(8).toFloat(); pv.alpha = 0.85f
-                    pv.animate().scaleX(1f).scaleY(1f).translationY(0f).alpha(1f).setDuration(110L)
+                    pv.scaleX = 0.74f; pv.scaleY = 0.74f; pv.translationY = dp(8).toFloat(); pv.alpha = 0.85f
+                    pv.animate().scaleX(1f).scaleY(1f).translationY(0f).alpha(1f).setDuration(130L)
                         .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
                 }
             }
@@ -1698,6 +1741,7 @@ class MainActivity : AppCompatActivity() {
                 try {
                     pv.animate().cancel()
                     decor.removeView(pv)
+                    burstRing?.let { it.animate().cancel(); decor.removeView(it) }
                 } catch (_: Throwable) {}
             }, 620L)
         } catch (_: Throwable) {}
@@ -1716,17 +1760,17 @@ class MainActivity : AppCompatActivity() {
         val curLang = if (activeTab == "themes") previewLang else FluxPrefs.getActiveLang(this)
         val isBnNow = curLang in listOf("avro", "probhat", "jatiyo")
         val tf = FluxPrefs.getTypefaceForLang(this, isBnNow)
-        val kh = dp((34f * scale).toInt()).coerceIn(dp(26), dp(46))
+        val kh = dp((49f * scale).toInt()).coerceIn(dp(34), dp(68))
 
         fun kcBg(bgHex: String, isSpecialKey: Boolean = false): android.graphics.drawable.Drawable? {
             if (!borders) return null
-            val bHex = if (isCopperRing) theme.keyBorder else if (isSpecialKey) null else theme.keyBorder
+            val bHex = if (isCopperRing) theme.keyBorder else if (isSpecialKey || !bgHex.equals(theme.keyBg, true)) bgHex else theme.keyBorder
             return FluxPrefs.keycapBg(
                 this@MainActivity,
                 bgHex,
                 radius,
                 bHex,
-                theme.keyShadow,
+                FluxPrefs.shadowForBg(theme, bgHex),
                 shadow,
                 if (isCopperRing) 1.2f else 0.9f
             )
@@ -1734,8 +1778,9 @@ class MainActivity : AppCompatActivity() {
 
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = FluxPrefs.roundedBg(this@MainActivity, theme.shellBg, 18f, theme.shellBorder)
-            setPadding(dp(6), dp(8), dp(6), dp(8))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            setBackgroundColor(Color.parseColor(theme.shellBg))
+            setPadding(dp(3), dp(4), dp(3), dp(8))
         }
 
         // Optional Number Row (live sync with Settings -> Number row!)
@@ -2248,6 +2293,7 @@ class MainActivity : AppCompatActivity() {
             "emoji" -> renderSetEmoji(body, theme)
             "rich" -> renderSetRich(body, theme)
             "haptics" -> renderSetHaptics(body, theme)
+            "about" -> buildAboutSheetContent(body, theme)
             else -> renderSetTyping(body, theme)
         }
 

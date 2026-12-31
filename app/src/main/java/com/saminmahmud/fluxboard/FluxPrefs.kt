@@ -25,7 +25,10 @@ data class FluxTheme(
     val accentText: String,
     val radiusDp: Float,
     val swatches: List<String>,
-    val perKey: Map<String, Pair<String, String>> = emptyMap()
+    val perKey: Map<String, Pair<String, String>> = emptyMap(),
+    val specialShadow: String = "",
+    val spaceShadow: String = "",
+    val accentShadow: String = ""
 )
 
 object FluxPrefs {
@@ -93,7 +96,7 @@ object FluxPrefs {
     const val KEY_LP_DUR = "long_press_duration_ms"
     const val KEY_SOUND_STYLE = "sound_style"
 
-    val ALL_TOOL_IDS = listOf("sticker", "gif", "emoji", "onehanded", "textedit", "share", "resize", "floating", "undo", "lang", "autofill", "clipboard", "theme", "translate", "settings")
+    val ALL_TOOL_IDS = listOf("sticker", "gif", "emoji", "onehanded", "textedit", "share", "resize", "floating", "undo", "lang", "autofill", "clipboard", "numpad", "theme", "translate", "settings")
 
     private val VARIED_SLOTS: Map<String, Int> = mapOf(
         "q" to 0, "w" to 1, "e" to 0, "r" to 2, "t" to 1, "y" to 0, "u" to 1, "i" to 0, "o" to 2, "p" to 0,
@@ -128,7 +131,7 @@ object FluxPrefs {
     )
 
     val THEMES: List<FluxTheme> = listOf(
-        FluxTheme("bumblebee", "Bumblebee Dark", "#161616", "#2c2c2c", "#242424", "#f5f5f4", "#b3b3b3", "#363636", "#0a0a0a", "#f3f2ed", "#1f1f1f", "#e6b82e", "#1b1b1b", "#e6b82e", "#1b1b1b", 8f, listOf("#242424", "#3d3d3d", "#e6b82e", "#f3f2ed"), buildMix(listOf("#242424" to "#f5f5f4", "#3d3d3d" to "#f5f5f4", "#e6b82e" to "#1b1b1b", "#f3f2ed" to "#1f1f1f"))),
+        FluxTheme("bumblebee", "Bumblebee Dark", "#161616", "#2c2c2c", "#222222", "#f5f5f4", "#a3a3a3", "#333333", "#0a0a0a", "#f3f2ed", "#1f1f1f", "#e6b82e", "#1b1b1b", "#e6b82e", "#1b1b1b", 7f, listOf("#242424", "#3d3d3d", "#e6b82e", "#f3f2ed"), buildMix(listOf("#242424" to "#f5f5f4", "#3d3d3d" to "#f5f5f4", "#e6b82e" to "#1b1b1b", "#f3f2ed" to "#1f1f1f")), specialShadow = "#c7c4bc", spaceShadow = "#b58c16", accentShadow = "#b58c16"),
         FluxTheme("cyber-yellow", "Cyber Yellow", "#f2be0f", "#d9a707", "#f6f4ec", "#1b1d20", "#5b5e63", "#e2dfd3", "#c9c4b4", "#ffd633", "#1b1d20", "#f6f4ec", "#1b1d20", "#212529", "#ffffff", 8f, listOf("#f6f4ec", "#ffd633", "#26292e", "#f5b921"), buildMix(listOf("#f6f4ec" to "#1b1d20", "#ffd633" to "#1b1d20", "#26292e" to "#ffffff", "#f5b921" to "#1b1d20"))),
         FluxTheme("arctic-slate", "Arctic Slate", "#dfe7ee", "#c5d1dc", "#f0eee7", "#2e485d", "#587389", "#dcd9cf", "#c3bfb3", "#4b6b84", "#f3f6f9", "#9db8d6", "#1f3547", "#9db8d6", "#1f3547", 8f, listOf("#f0eee7", "#cddbe8", "#4b6b84", "#9db8d6"), buildMix(listOf("#f0eee7" to "#2e485d", "#cddbe8" to "#243d52", "#4b6b84" to "#ffffff", "#9db8d6" to "#1c3345"))),
         FluxTheme("warm-navy", "Warm Navy", "#d8cfc5", "#c2b7aa", "#efe8de", "#252d35", "#5b646e", "#dcd3c7", "#bfb5a6", "#2c3844", "#f2f4f6", "#dfe3e6", "#252d35", "#2c3844", "#f2f4f6", 8f, listOf("#efe8de", "#c9beb2", "#2c3844", "#dfe3e6"), buildMix(listOf("#efe8de" to "#252d35", "#c9beb2" to "#252d35", "#2c3844" to "#ffffff", "#dfe3e6" to "#252d35"))),
@@ -221,7 +224,7 @@ object FluxPrefs {
     fun getOneHanded(ctx: Context): String = prefs(ctx).getString(KEY_ONE_HANDED, "none") ?: "none"
 
     fun getPinnedTools(ctx: Context): MutableList<String> {
-        val raw = prefs(ctx).getString(KEY_PINNED_TOOLS, "clipboard,theme,translate,settings") ?: "clipboard,theme,translate,settings"
+        val raw = prefs(ctx).getString(KEY_PINNED_TOOLS, "clipboard,numpad,translate,settings") ?: "clipboard,numpad,translate,settings"
         val out = raw.split(",").map { it.trim() }.filter { it in ALL_TOOL_IDS }.distinct().toMutableList()
         if (out.isEmpty()) out.add("clipboard")
         return out
@@ -249,6 +252,14 @@ object FluxPrefs {
         val trimmed = list.take(12)
         val arr = JSONArray()
         trimmed.forEach { arr.put(it) }
+        prefs(ctx).edit().putString(KEY_CLIPS, arr.toString()).apply()
+    }
+
+    fun removeClip(ctx: Context, text: String) {
+        val list = getClipHistory(ctx)
+        list.remove(text)
+        val arr = JSONArray()
+        list.forEach { arr.put(it) }
         prefs(ctx).edit().putString(KEY_CLIPS, arr.toString()).apply()
     }
 
@@ -420,6 +431,25 @@ object FluxPrefs {
      * subtle bottom lip shadow + crisp face fill + clean border ring.
      * Does not alter key view height or dimensions.
      */
+    fun darkenHex(hex: String, factor: Float = 0.80f): String {
+        val c = Color.parseColor(hex)
+        val r = (Color.red(c) * factor).toInt().coerceIn(0, 255)
+        val g = (Color.green(c) * factor).toInt().coerceIn(0, 255)
+        val b = (Color.blue(c) * factor).toInt().coerceIn(0, 255)
+        return String.format("#%02x%02x%02x", r, g, b)
+    }
+
+    /** Returns the exact HTML-matched bottom lip shadow color for any key background. */
+    fun shadowForBg(theme: FluxTheme, bgHex: String): String {
+        return when {
+            bgHex.equals(theme.accent, true) -> theme.accentShadow.ifEmpty { darkenHex(theme.accent, 0.78f) }
+            bgHex.equals(theme.spaceBg, true) -> theme.spaceShadow.ifEmpty { darkenHex(theme.spaceBg, 0.80f) }
+            bgHex.equals(theme.specialBg, true) -> theme.specialShadow.ifEmpty { darkenHex(theme.specialBg, 0.82f) }
+            bgHex.equals(theme.keyBg, true) -> theme.keyShadow
+            else -> darkenHex(bgHex, 0.78f)
+        }
+    }
+
     fun keycapBg(
         ctx: Context,
         bgHex: String,
@@ -434,8 +464,8 @@ object FluxPrefs {
         val face = GradientDrawable().apply {
             setColor(Color.parseColor(bgHex))
             cornerRadius = radPx
-            if (borderHex != null && strokeWidthDp > 0f) {
-                setStroke((strokeWidthDp * d).toInt().coerceAtLeast(1), Color.parseColor(borderHex))
+            if (strokeWidthDp > 0f) {
+                setStroke((strokeWidthDp * d).toInt().coerceAtLeast(1), Color.parseColor(borderHex ?: bgHex))
             }
         }
         if (!useShadow) return face
@@ -469,7 +499,15 @@ object FluxPrefs {
     }
 
     const val KEY_FLOATING = "floating_mode"
+    const val KEY_FLOAT_X = "floating_offset_x"
+    const val KEY_FLOAT_Y = "floating_offset_y"
+    const val KEY_FLOAT_SCALE = "floating_scale"
     fun isFloating(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_FLOATING, false)
+    fun getFloatScale(ctx: Context): Float = prefs(ctx).getFloat(KEY_FLOAT_SCALE, 0.86f).coerceIn(0.72f, 1.0f)
+    fun setFloatScale(ctx: Context, v: Float) = prefs(ctx).edit().putFloat(KEY_FLOAT_SCALE, v.coerceIn(0.72f, 1.0f)).apply()
+    fun getFloatX(ctx: Context): Float = prefs(ctx).getFloat(KEY_FLOAT_X, 0f)
+    fun getFloatY(ctx: Context): Float = prefs(ctx).getFloat(KEY_FLOAT_Y, 0f)
+    fun setFloatOffset(ctx: Context, x: Float, y: Float) = prefs(ctx).edit().putFloat(KEY_FLOAT_X, x).putFloat(KEY_FLOAT_Y, y).apply()
 
     fun toolLabel(id: String): String = when (id) {
         "gif" -> "GIF"
@@ -478,6 +516,7 @@ object FluxPrefs {
         "floating" -> "Floating"
         "autofill" -> "Autofill"
         "clipboard" -> "Clipboard"
+        "numpad" -> "Numpad"
         "theme" -> "Theme"
         "translate" -> "Translate"
         "settings" -> "Settings"
