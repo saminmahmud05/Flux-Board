@@ -132,4 +132,5 @@ jobs:
           name: "Flux Board ${{ steps.ver.outputs.tag }}"
           files: dist/Flux-Board.apk
           make_latest: "true"
-          generate_release_notes: true
+          body_path: RELEASE_NOTES.txt
+          generate_release_notes: false
