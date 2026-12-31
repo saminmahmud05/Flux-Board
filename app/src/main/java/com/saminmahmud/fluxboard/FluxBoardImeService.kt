@@ -2534,9 +2534,9 @@ class FluxBoardImeService : InputMethodService() {
     }
 
     private fun renderNumpadPanel(theme: FluxTheme) {
-        val borders = FluxPrefs.isBordersOn(this)
-        val shadow = FluxPrefs.isShadowOn(this)
-        val radius = FluxPrefs.getRadiusDp(this, theme)
+        val borders = FluxPrefs.hasKeyBorders(this)
+        val shadow = FluxPrefs.hasKeyShadow(this)
+        val radius = FluxPrefs.getKeyRadiusDp(this)
         val tf = FluxPrefs.getTypefaceForLang(this, false)
         val wrap = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
