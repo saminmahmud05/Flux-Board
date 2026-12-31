@@ -192,21 +192,26 @@ class MainActivity : AppCompatActivity() {
     private fun askStoragePermissionFirstOpen() {
         val prefs = FluxPrefs.prefs(this)
         if (prefs.getBoolean("asked_storage_once", false)) return
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-            if (checkSelfPermission(android.Manifest.permission.READ_MEDIA_IMAGES) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                prefs.edit().putBoolean("asked_storage_once", true).apply()
-                requestPermissions(arrayOf(android.Manifest.permission.READ_MEDIA_IMAGES), 702)
-            } else {
-                prefs.edit().putBoolean("asked_storage_once", true).apply()
-            }
-        } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-            if (checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                prefs.edit().putBoolean("asked_storage_once", true).apply()
-                requestPermissions(arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE), 702)
-            } else {
-                prefs.edit().putBoolean("asked_storage_once", true).apply()
-            }
+        val perm = when {
+            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU -> android.Manifest.permission.READ_MEDIA_IMAGES
+            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M -> android.Manifest.permission.READ_EXTERNAL_STORAGE
+            else -> return
         }
+        if (checkSelfPermission(perm) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            prefs.edit().putBoolean("asked_storage_once", true).apply()
+            return
+        }
+        prefs.edit().putBoolean("asked_storage_once", true).apply()
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Screenshot suggestions (Optional)")
+            .setMessage("Allow photo access only so Flux Board can show your latest screenshot in the suggestion bar. You can skip this and still use the keyboard normally.")
+            .setPositiveButton("Allow") { _, _ ->
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                    requestPermissions(arrayOf(perm), 702)
+                }
+            }
+            .setNegativeButton("Skip", null)
+            .show()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -293,12 +298,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun bgColor() = if (isUiDark()) "#000000" else "#F4F5F7"
-    private fun cardColor() = if (isUiDark()) "#141414" else "#FFFFFF"
-    private fun cardBorder() = if (isUiDark()) "#262626" else "#E2E4E8"
-    private fun txtMain() = if (isUiDark()) "#FFFFFF" else "#15171A"
-    private fun txtMuted() = if (isUiDark()) "#9E9E9E" else "#646973"
-    private fun navBg() = if (isUiDark()) "#181818" else "#FFFFFF"
+    private fun bgColor() = if (isUiDark()) "#141619" else "#F5EFE6"
+    private fun cardColor() = if (isUiDark()) "#1D2025" else "#FFFDF9"
+    private fun cardBorder() = if (isUiDark()) "#2A2F37" else "#E6DDD0"
+    private fun txtMain() = if (isUiDark()) "#F1F3F5" else "#231F1A"
+    private fun txtMuted() = if (isUiDark()) "#9BA3AE" else "#6F665B"
+    private fun navBg() = if (isUiDark()) "#1B1E23" else "#F0E8DC"
 
     private fun renderScreen() {
         if (!isEnabled() || !isDefault()) {
@@ -1301,7 +1306,33 @@ class MainActivity : AppCompatActivity() {
             ).apply { marginStart = dp(3); marginEnd = dp(3) }
         }
         track.addView(thumb)
-        if (enabled) track.setOnClickListener { onToggle(!isOn) }
+        if (enabled) {
+            track.setOnClickListener {
+                val targetOn = !isOn
+                val travelPx = dp(22).toFloat()
+                val dir = if (targetOn) travelPx else -travelPx
+                track.isEnabled = false
+                track.background = FluxPrefs.roundedBg(this@MainActivity, if (targetOn) theme.accent else "#CBD5E1", 18f)
+                track.animate().cancel()
+                thumb.animate().cancel()
+                // Track micro-squash
+                track.scaleX = 1.05f; track.scaleY = 0.91f
+                track.animate().scaleX(1f).scaleY(1f).setDuration(190L)
+                    .setInterpolator(android.view.animation.OvershootInterpolator(2.2f)).start()
+                // Thumb elastic squash-stretch slide
+                thumb.scaleX = 1.32f; thumb.scaleY = 0.72f
+                thumb.animate()
+                    .translationX(dir)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(200L)
+                    .setInterpolator(android.view.animation.OvershootInterpolator(2.4f))
+                    .start()
+                handler.postDelayed({
+                    if (!isFinishing && !isDestroyed) onToggle(targetOn)
+                }, 135L)
+            }
+        }
         return track
     }
 
@@ -1865,7 +1896,7 @@ class MainActivity : AppCompatActivity() {
                 })
                 if (showHints && curLang in listOf("en", "en_uk", "avro") && numHints.containsKey(k)) {
                     cell.addView(TextView(this).apply {
-                        text = numHints[k]; textSize = 7.5f; setTextColor(if (borders) Color.parseColor(theme.keySub) else FluxPrefs.borderlessTextColor(theme, bg))
+                        text = numHints[k]; textSize = 7.5f; alpha = 0.72f; paint.isFakeBoldText = true; setTextColor(if (borders) Color.parseColor(fg) else FluxPrefs.borderlessTextColor(theme, bg))
                         layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
                             topMargin = dp(1); rightMargin = dp(3)
                         }
@@ -2189,6 +2220,27 @@ class MainActivity : AppCompatActivity() {
         })
         card.addView(ghRow)
         body.addView(card)
+
+        body.addView(TextView(this).apply {
+            text = "PRIVACY"
+            textSize = 11f
+            paint.isFakeBoldText = true
+            letterSpacing = 0.08f
+            setTextColor(Color.parseColor(txtMuted()))
+            setPadding(dp(4), dp(14), dp(4), dp(8))
+        })
+        body.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = FluxPrefs.roundedBg(this@MainActivity, cardColor(), 18f, cardBorder())
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            addView(TextView(this@MainActivity).apply {
+                text = "Your typing, dictionary, shortcuts, and clipboard stay on your device. Password fields disable suggestions, clipboard sync, pop-ups, and voice typing. Only optional Translate (Google), GIF/Sticker previews (Giphy/GitHub), and update checks (GitHub Releases) use HTTPS."
+                textSize = 12f
+                lineHeight = dp(18)
+                setTextColor(Color.parseColor(txtMuted()))
+            })
+        })
 
         body.addView(TextView(this).apply {
             text = "© 2026 Flux Board"
@@ -3230,11 +3282,16 @@ class MainActivity : AppCompatActivity() {
                     val apkFile = java.io.File(outDir, "Flux-Board-$tag.apk")
                     if (apkFile.exists()) apkFile.delete()
 
+                    if (!isTrustedGitHubUrl(apkUrl)) throw SecurityException("Untrusted update URL")
                     val conn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
                         instanceFollowRedirects = true
                         setRequestProperty("User-Agent", "FluxBoard-Updater")
                         connectTimeout = 10000
                         readTimeout = 25000
+                    }
+                    val finalHost = conn.url?.host?.lowercase().orEmpty()
+                    if (conn.url?.protocol != "https" || !isTrustedGitHubHost(finalHost)) {
+                        throw SecurityException("Untrusted update redirect")
                     }
                     val total = conn.contentLengthLong.coerceAtLeast(1L)
                     var readTotal = 0L
@@ -3300,6 +3357,49 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Throwable) {}
     }
 
+    private fun isTrustedGitHubHost(host: String): Boolean {
+        val h = host.lowercase()
+        return h == "github.com" || h == "objects.githubusercontent.com" || h == "release-assets.githubusercontent.com"
+    }
+
+    private fun isTrustedGitHubUrl(urlStr: String): Boolean {
+        return try {
+            val u = URL(urlStr)
+            if (u.protocol != "https") return false
+            val h = u.host.lowercase()
+            when {
+                h == "github.com" -> u.path.startsWith("/saminmahmud05/Flux-Board/")
+                h == "objects.githubusercontent.com" || h == "release-assets.githubusercontent.com" -> true
+                else -> false
+            }
+        } catch (_: Throwable) { false }
+    }
+
+    private fun verifyDownloadedApk(apkFile: java.io.File): Boolean {
+        return try {
+            if (!apkFile.exists() || apkFile.length() <= 100_000L || apkFile.length() > 60_000_000L) return false
+            val pm = packageManager
+            @Suppress("DEPRECATION")
+            val flags = if (android.os.Build.VERSION.SDK_INT >= 28) android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES else android.content.pm.PackageManager.GET_SIGNATURES
+            @Suppress("DEPRECATION")
+            val archInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, flags) ?: return false
+            if (archInfo.packageName != packageName) return false
+            @Suppress("DEPRECATION")
+            val installedInfo = pm.getPackageInfo(packageName, flags)
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                val aSig = archInfo.signingInfo?.apkContentsSigners?.firstOrNull() ?: return false
+                val iSig = installedInfo.signingInfo?.apkContentsSigners?.firstOrNull() ?: return false
+                aSig == iSig
+            } else {
+                @Suppress("DEPRECATION")
+                val aSig = archInfo.signatures?.firstOrNull() ?: return false
+                @Suppress("DEPRECATION")
+                val iSig = installedInfo.signatures?.firstOrNull() ?: return false
+                aSig == iSig
+            }
+        } catch (_: Throwable) { false }
+    }
+
     private fun checkGitHubRelease(notify: Boolean) {
         netExec.execute {
             try {
@@ -3324,7 +3424,9 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
-                val finalUrl = if (apkUrl.isNotEmpty()) apkUrl else htmlUrl
+                val safeApkUrl = if (apkUrl.isNotEmpty() && isTrustedGitHubUrl(apkUrl)) apkUrl else ""
+                val safeHtmlUrl = if (isTrustedGitHubUrl(htmlUrl)) htmlUrl else "https://github.com/saminmahmud05/Flux-Board/releases/latest"
+                val finalUrl = if (safeApkUrl.isNotEmpty()) safeApkUrl else safeHtmlUrl
                 if (rawTag.isNotEmpty()) {
                     val clean = if (rawTag.startsWith("v")) rawTag else "v$rawTag"
                     currentVersion = clean
@@ -3379,7 +3481,18 @@ class MainActivity : AppCompatActivity() {
             c.addView(TextView(this@MainActivity).apply { text = sub; textSize = 11f; setTextColor(Color.parseColor(txtMuted())) })
             addView(c)
             alpha = if (enabled) 1f else 0.45f
-            addView(Switch(this@MainActivity).apply { isChecked = checked; isEnabled = enabled; setOnCheckedChangeListener { _, isOn -> if (enabled) onChange(isOn) } })
+            addView(Switch(this@MainActivity).apply {
+                isChecked = checked; isEnabled = enabled
+                setOnCheckedChangeListener { sw, isOn ->
+                    if (enabled) {
+                        sw.animate().cancel()
+                        sw.scaleX = 1.16f; sw.scaleY = 0.80f
+                        sw.animate().scaleX(1f).scaleY(1f).setDuration(200L)
+                            .setInterpolator(android.view.animation.OvershootInterpolator(2.4f)).start()
+                        handler.postDelayed({ if (!isFinishing && !isDestroyed) onChange(isOn) }, 120L)
+                    }
+                }
+            })
         }
     }
 

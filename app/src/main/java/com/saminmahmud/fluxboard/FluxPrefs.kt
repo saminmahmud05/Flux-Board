@@ -62,6 +62,7 @@ object FluxPrefs {
     const val KEY_MENU_TOOLS = "menu_tools_csv"
     const val KEY_CLIPS = "clip_history_json"
     const val KEY_DICT = "personal_dict_json"
+    const val KEY_WORD_FREQ = "word_freq_json"
     const val KEY_RECENT_EMOJIS = "recent_emojis_csv"
     const val KEY_SHORTCUTS = "personal_shortcuts_json"
     const val KEY_VERSION = "cached_gh_version"
@@ -152,7 +153,7 @@ object FluxPrefs {
         return THEMES.firstOrNull { it.id == id } ?: THEMES.first()
     }
 
-    fun getAppMode(ctx: Context): String = prefs(ctx).getString(KEY_APP_MODE, "dark") ?: "dark"
+    fun getAppMode(ctx: Context): String = prefs(ctx).getString(KEY_APP_MODE, "system") ?: "system"
     fun getActiveLang(ctx: Context): String = prefs(ctx).getString(KEY_LANG, "en") ?: "en"
     fun setActiveLang(ctx: Context, lang: String) { prefs(ctx).edit().putString(KEY_LANG, lang).apply() }
     fun getAvroMode(ctx: Context): String = prefs(ctx).getString(KEY_AVRO_MODE, "exact") ?: "exact"
@@ -180,14 +181,14 @@ object FluxPrefs {
 
     fun resolveTypefaceEn(id: String): Typeface = when (id) {
         "serif" -> Typeface.SERIF
-        "vanilla" -> Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        "vanilla" -> Typeface.DEFAULT
         "typewriter" -> Typeface.MONOSPACE
         else -> Typeface.DEFAULT
     }
 
     fun resolveTypefaceBn(id: String): Typeface = when (id) {
         "classic_bn" -> Typeface.SERIF
-        "koi" -> Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        "koi" -> Typeface.DEFAULT
         "mono_bn" -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
         else -> Typeface.DEFAULT
     }
@@ -261,6 +262,37 @@ object FluxPrefs {
         val arr = JSONArray()
         list.forEach { arr.put(it) }
         prefs(ctx).edit().putString(KEY_CLIPS, arr.toString()).apply()
+    }
+
+    fun clearClips(ctx: Context) {
+        prefs(ctx).edit().putString(KEY_CLIPS, "[]").apply()
+    }
+
+    fun getWordFreq(ctx: Context): Map<String, Int> {
+        val raw = prefs(ctx).getString(KEY_WORD_FREQ, "{}") ?: "{}"
+        val out = mutableMapOf<String, Int>()
+        try {
+            val obj = org.json.JSONObject(raw)
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                out[k] = obj.optInt(k, 0)
+            }
+        } catch (_: Throwable) {}
+        return out
+    }
+
+    fun recordWordUsage(ctx: Context, word: String) {
+        val w = word.trim().lowercase()
+        if (w.length < 2 || w.length > 24 || w.any { !it.isLetter() && it != '\'' }) return
+        try {
+            val cur = getWordFreq(ctx).toMutableMap()
+            cur[w] = (cur[w] ?: 0) + 1
+            val trimmed = cur.entries.sortedByDescending { it.value }.take(200)
+            val obj = org.json.JSONObject()
+            for ((k, v) in trimmed) obj.put(k, v)
+            prefs(ctx).edit().putString(KEY_WORD_FREQ, obj.toString()).apply()
+        } catch (_: Throwable) {}
     }
 
     fun getShortcuts(ctx: Context): MutableList<Pair<String, String>> {
@@ -441,6 +473,9 @@ object FluxPrefs {
 
     /** Returns the exact HTML-matched bottom lip shadow color for any key background. */
     fun shadowForBg(theme: FluxTheme, bgHex: String): String {
+        if (theme.id == "copper-leather" && !bgHex.equals(theme.accent, true)) {
+            return theme.keyShadow // Distinct deep copper-brown (#8f5c32) lip under #d89a64 border ring
+        }
         return when {
             bgHex.equals(theme.accent, true) -> theme.accentShadow.ifEmpty { darkenHex(theme.accent, 0.78f) }
             bgHex.equals(theme.spaceBg, true) -> theme.spaceShadow.ifEmpty { darkenHex(theme.spaceBg, 0.80f) }
@@ -474,7 +509,7 @@ object FluxPrefs {
             cornerRadius = radPx
         }
         val ld = android.graphics.drawable.LayerDrawable(arrayOf(lip, face))
-        val lipPx = (2.0f * d).toInt().coerceAtLeast(2)
+        val lipPx = if (radiusDp >= 20f) (2.6f * d).toInt().coerceAtLeast(3) else (2.2f * d).toInt().coerceAtLeast(2)
         val sidePx = (1.5f * d).toInt().coerceAtLeast(1)
         // Visual gap is baked into the drawable inset so 100% of the row stays tappable!
         ld.setLayerInset(0, sidePx, 0, sidePx, 0)
