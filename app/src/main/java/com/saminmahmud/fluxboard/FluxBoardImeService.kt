@@ -424,25 +424,7 @@ class FluxBoardImeService : InputMethodService() {
             onSlideLeft = {
                 dismissKeyPopup()
                 feedback()
-                // Gboard-style: pressing Backspace right after an auto-correct reverts it back!
-        if (lastAutoCorrectedFrom.isNotEmpty() && lastAutoCorrectedTo.isNotEmpty() && activeLang in listOf("en", "en_uk")) {
-            val before = try { ic.getTextBeforeCursor(lastAutoCorrectedTo.length + 2, 0)?.toString().orEmpty() } catch (_: Throwable) { "" }
-            val expected = "$lastAutoCorrectedTo "
-            if (before.endsWith(expected)) {
-                val orig = lastAutoCorrectedFrom
-                ic.deleteSurroundingText(expected.length, 0)
-                ic.commitText(orig, 1)
-                currentWord.clear()
-                currentWord.append(orig)
-                lastAutoCorrectedFrom = ""
-                lastAutoCorrectedTo = ""
-                renderTopStrip(cachedTheme)
-                return
-            }
-            lastAutoCorrectedFrom = ""
-            lastAutoCorrectedTo = ""
-        }
-        if (activeLang == "avro" && avroBuffer.isNotEmpty()) {
+                if (activeLang == "avro" && avroBuffer.isNotEmpty()) {
                     // Delete active composing Avro word immediately
                     avroBuffer.clear()
                     currentInputConnection?.setComposingText("", 1)
@@ -4399,6 +4381,24 @@ class FluxBoardImeService : InputMethodService() {
     private fun performBackspace() {
         val ic = currentInputConnection ?: return
         if (lastDeletedForUndo.isNotEmpty()) lastDeletedForUndo = ""
+        // Gboard-style: pressing Backspace right after an auto-correct reverts it back!
+        if (lastAutoCorrectedFrom.isNotEmpty() && lastAutoCorrectedTo.isNotEmpty() && activeLang in listOf("en", "en_uk")) {
+            val before = try { ic.getTextBeforeCursor(lastAutoCorrectedTo.length + 2, 0)?.toString().orEmpty() } catch (_: Throwable) { "" }
+            val expected = "$lastAutoCorrectedTo "
+            if (before.endsWith(expected)) {
+                val orig = lastAutoCorrectedFrom
+                ic.deleteSurroundingText(expected.length, 0)
+                ic.commitText(orig, 1)
+                currentWord.clear()
+                currentWord.append(orig)
+                lastAutoCorrectedFrom = ""
+                lastAutoCorrectedTo = ""
+                renderTopStrip(cachedTheme)
+                return
+            }
+            lastAutoCorrectedFrom = ""
+            lastAutoCorrectedTo = ""
+        }
         if (activePanel == "translate") {
             if (trBuffer.isNotEmpty()) {
                 trBuffer.deleteCharAt(trBuffer.length - 1)

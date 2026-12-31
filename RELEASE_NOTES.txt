@@ -1,0 +1,10 @@
+- Elastic overscroll & bottom bounce across all app screens and pop-up sheets
+- Tactile squash-and-stretch animation on every toggle switch
+- Warm cream Light theme, soft charcoal Dark theme, and System default mode
+- Distinct Shift-drag straight rubber-band line with live capital-letter preview
+- Exact 2-page Symbols (?123 & =\<) and Gboard-aligned Numpad
+- Full-key accent press highlight across all 12 themes (including borderless mode)
+- Copper Leather deep brown bottom lip under copper outline ring + crisp corner symbols
+- Gboard-style suggestion engine: 450+ words, spatial typo fixes, local frequency learning, and Backspace-to-revert
+- Cursor-move auto-cap fix, Enter newline on multiline fields, and Symbols -> ABC on Space
+- Security hardening: cloud backup disabled, password-field isolation, sensitive clipboard filter + Clear all, HTTPS-only config, and verified GitHub APK updates

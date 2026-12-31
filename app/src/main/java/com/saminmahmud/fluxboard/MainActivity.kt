@@ -538,7 +538,7 @@ class MainActivity : AppCompatActivity() {
             stickyTop.addView(tabScroll)
             rootSplit.addView(stickyTop)
 
-            val scroll = ScrollView(this).apply {
+            val scroll = ElasticScrollView(this).apply {
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
                 setPadding(dp(16), dp(6), dp(16), dp(if (dockOpen) 420 else 156))
                 clipToPadding = false
@@ -548,7 +548,7 @@ class MainActivity : AppCompatActivity() {
             rootSplit.addView(scroll)
             outer.addView(rootSplit)
         } else {
-            val scroll = ScrollView(this).apply {
+            val scroll = ElasticScrollView(this).apply {
                 layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                 setPadding(dp(16), dp(20), dp(16), dp(if (dockOpen) 420 else 156))
                 clipToPadding = false
@@ -2333,7 +2333,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply { bottomMargin = dp(8) }
         })
 
-        val scroll = ScrollView(this).apply {
+        val scroll = ElasticScrollView(this).apply {
             isVerticalScrollBarEnabled = true
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
@@ -3196,11 +3196,39 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor(txtMuted()))
             setPadding(0, 0, 0, dp(6))
         })
-        notesCard.addView(TextView(this).apply {
-            text = if (notes.isNotBlank()) notes.take(400) else "Bug fixes, smoother animations, and performance improvements."
-            textSize = 12.5f
-            setTextColor(Color.parseColor(txtMain()))
-        })
+        val cleanLines = notes.lines()
+            .map { it.trim().removePrefix("- ").removePrefix("* ").removePrefix("• ").replace("**", "").trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .take(12)
+        val notesScroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                if (cleanLines.size > 5) height = dp(156)
+            }
+        }
+        val notesList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val items = if (cleanLines.isNotEmpty()) cleanLines else listOf("Bug fixes, smoother animations, and performance improvements.")
+        for (line in items) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, dp(2), 0, dp(4))
+            }
+            row.addView(TextView(this).apply {
+                text = "•"
+                textSize = 13f
+                paint.isFakeBoldText = true
+                setTextColor(Color.parseColor(theme.accent))
+                setPadding(0, 0, dp(8), 0)
+            })
+            row.addView(TextView(this).apply {
+                text = line
+                textSize = 12.5f
+                setTextColor(Color.parseColor(txtMain()))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            notesList.addView(row)
+        }
+        notesScroll.addView(notesList)
+        notesCard.addView(notesScroll)
         root.addView(notesCard)
 
         // Progress bar + status (hidden until download starts)
@@ -3529,4 +3557,62 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+}
+
+class ElasticScrollView(ctx: android.content.Context) : ScrollView(ctx) {
+    private var lastRawY = 0f
+    private var overOffset = 0f
+    private val maxPullPx = 110f * ctx.resources.displayMetrics.density
+
+    init {
+        overScrollMode = View.OVER_SCROLL_NEVER
+    }
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        val child = getChildAt(0)
+        if (child != null) {
+            when (ev.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    child.animate().cancel()
+                    lastRawY = ev.rawY
+                    overOffset = child.translationY
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    val dy = ev.rawY - lastRawY
+                    lastRawY = ev.rawY
+                    val atTop = !canScrollVertically(-1)
+                    val atBottom = !canScrollVertically(1)
+                    when {
+                        overOffset > 0f -> {
+                            overOffset = (overOffset + dy * 0.42f).coerceIn(0f, maxPullPx)
+                            child.translationY = overOffset
+                        }
+                        overOffset < 0f -> {
+                            overOffset = (overOffset + dy * 0.42f).coerceIn(-maxPullPx, 0f)
+                            child.translationY = overOffset
+                        }
+                        atTop && dy > 0f -> {
+                            overOffset = (dy * 0.38f).coerceIn(0f, maxPullPx)
+                            child.translationY = overOffset
+                        }
+                        atBottom && dy < 0f -> {
+                            overOffset = (dy * 0.38f).coerceIn(-maxPullPx, 0f)
+                            child.translationY = overOffset
+                        }
+                    }
+                }
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                    if (child.translationY != 0f) {
+                        overOffset = 0f
+                        child.animate()
+                            .translationY(0f)
+                            .setDuration(320L)
+                            .setInterpolator(android.view.animation.OvershootInterpolator(1.25f))
+                            .start()
+                    }
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
 }
